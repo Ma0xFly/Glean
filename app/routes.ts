@@ -1,4 +1,11 @@
-import type { RouteConfig } from "@react-router/dev/routes";
-import { index } from "@react-router/dev/routes";
+import { type RouteConfig, index, layout, route } from "@react-router/dev/routes";
 
-export default [index("routes/home.tsx")] satisfies RouteConfig;
+// 路由表由统筹者统一维护：新增页面先在这里登记，各 ticket 只填充自己的页面文件。
+export default [
+  index("routes/home.tsx"),
+  layout("routes/admin/layout.tsx", [
+    route("admin/config", "routes/admin/config.tsx"),
+    route("admin/rules", "routes/admin/rules.tsx"),
+    route("admin/runs", "routes/admin/runs.tsx"),
+  ]),
+] satisfies RouteConfig;
