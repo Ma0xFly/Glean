@@ -17,7 +17,8 @@ export function sourceLabel(source: string): string {
 const COLLECTION_METHOD_LABELS: Record<string, string> = {
   keyword: "按关键词搜索",
   account: "按账号取最近发帖",
-  manual: "手动添加",
+  // 这是「手动贴链接」的采集方式；信源名仍叫「手动添加」，两者不要混用。
+  manual: "手动贴链接",
 };
 
 export function collectionMethodLabel(method: string): string {

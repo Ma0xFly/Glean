@@ -11,6 +11,13 @@ import { Engagement, ItemTags, collectionMethodLabel, conditionEntries, formatBe
 
 export const meta: MetaFunction = () => [{ title: "条目详情 · Glean" }];
 
+const REJECTION_LABELS: Record<string, string> = {
+  blocked: "被屏蔽",
+  disliked: "点过 👎",
+  out_of_range: "超出范围",
+  below_threshold: "未达标",
+};
+
 export async function loader({ params }: LoaderFunctionArgs) {
   const id = Number(params.id);
   // 非法编号和查无此条都按 404：对页面来说两者没有区别，不必暴露库里的编号规则。
@@ -92,6 +99,9 @@ export default function Item() {
         <article className="card mt-3 px-5 py-6 sm:px-7">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[12px] text-ink-4">
             <span className="chip">{sourceLabel(item.source)}</span>
+            {item.rejectionReason ? (
+              <span className="chip text-hot">{REJECTION_LABELS[item.rejectionReason] ?? item.rejectionReason}</span>
+            ) : null}
             <span>{item.author ? `作者：${item.author}` : "作者未知"}</span>
             <span className="num">{publishedAt ? `${publishedAt}（北京时间）` : "时间未知"}</span>
           </div>

@@ -128,7 +128,7 @@ export default function Home() {
             从信源里捞出你还没刷到的好东西。
           </h1>
           <p className="mt-3 max-w-[560px] text-[14px] leading-relaxed text-ink-3">
-            Glean 从 B站、X 和公众号里取回条目，按你关心的话题筛选、评分，把值得看的放在这里。
+            Glean 从 B站、X 和公众号里取回条目，按你关心的主题筛选、评分，把值得看的放在这里。
           </p>
         </section>
 
