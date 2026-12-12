@@ -6,6 +6,7 @@ import { registerConfigRoutes } from "./config.server.ts";
 import { registerFeedRoutes } from "./feed.ts";
 import { registerFeedbackRoutes } from "./feedback.ts";
 import { createIngestFailureHandler, createIngestHandler, ingestBodyLimit } from "./ingest.ts";
+import { ensureRulesConsistent, registerRuleRoutes } from "./rules.ts";
 
 export interface AppOptions {
   db: DatabaseSync;
@@ -16,6 +17,9 @@ export interface AppOptions {
 
 export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
   const app = new Hono();
+
+  // 停机期间规则可能被改过：启动时按指纹判断一次，必要时先重判全库再对外服务。
+  ensureRulesConsistent(db);
 
   app.get("/health", (c) => {
     let databaseOk = true;
@@ -38,6 +42,8 @@ export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
   // 信息流读取接口公开，页面和测试共用同一套查询。
   registerFeedRoutes(app, db);
   registerFeedbackRoutes(app, db);
+  // 规则管理接口和页面 action 共用 src/server/rules.ts 里的同一套校验与重判。
+  registerRuleRoutes(app, db);
 
   if (staticRoot) {
     // 只有带哈希的构建资源走静态文件；其余路径交给 React Router 渲染。
