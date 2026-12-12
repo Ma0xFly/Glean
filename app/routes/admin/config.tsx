@@ -1,6 +1,17 @@
 import { Form, data, redirect, useActionData, useLoaderData } from "react-router";
 import type { ActionFunctionArgs } from "react-router";
 import type { DatabaseSync } from "node:sqlite";
+import { getDatabase } from "../../../src/server/database.ts";
+import {
+  AdminPage,
+  Button,
+  Card,
+  Empty,
+  Field,
+  Input,
+  Select,
+  Textarea,
+} from "../../components/admin/ui";
 import {
   ConfigError,
   createKeyword,
@@ -12,7 +23,6 @@ import {
   deleteTag,
   deleteTopic,
   deleteWechatSubscription,
-  getDatabase,
   readConfigSnapshot,
   saveEngagementLimit,
   updateKeyword,
@@ -150,83 +160,67 @@ export async function action({ request }: ActionFunctionArgs) {
   }
 }
 
-const inputClass = "rounded border border-neutral-400 bg-transparent px-2 py-1 text-sm";
-const buttonClass = "rounded border border-neutral-400 px-2 py-1 text-sm hover:bg-neutral-500/10";
+const BILIBILI_ORDER_OPTIONS = [
+  ["favorite", "收藏"],
+  ["comment", "评论"],
+  ["like", "点赞"],
+  ["latest", "最新"],
+] as const;
 
 function KeywordRow({ keyword }: { keyword: KeywordConfig }) {
   return (
-    <li className="flex flex-wrap items-end gap-2 text-sm">
-      <Form method="post" className="flex flex-wrap items-end gap-2">
+    <li className="rounded-tile bg-surface-2 p-3 ring-1 ring-line-soft">
+      <Form
+        method="post"
+        className="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_110px_110px_120px_auto]"
+      >
         <input type="hidden" name="intent" value="keyword.update" />
         <input type="hidden" name="id" value={keyword.id} />
         <input type="hidden" name="source" value={keyword.source} />
-        <label className="flex flex-col gap-1">
-          搜索词
-          <input className={inputClass} name="searchTerm" defaultValue={keyword.searchTerm} required />
-        </label>
+        <Field label="搜索词">
+          <Input name="searchTerm" defaultValue={keyword.searchTerm} required />
+        </Field>
         {keyword.source === "bilibili" ? (
           <>
-            <label className="flex flex-col gap-1">
-              排序
-              <select className={inputClass} name="bilibiliOrder" defaultValue={keyword.bilibiliOrder ?? "favorite"}>
-                <option value="favorite">收藏</option>
-                <option value="comment">评论</option>
-                <option value="like">点赞</option>
-                <option value="latest">最新</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1">
-              时间范围（天）
-              <input
-                className={`${inputClass} w-24`}
-                type="number"
-                min={1}
-                max={3650}
-                name="windowDays"
-                defaultValue={keyword.windowDays ?? 30}
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              取数条数
-              <input
-                className={`${inputClass} w-24`}
-                type="number"
-                min={1}
-                max={500}
-                name="fetchLimit"
-                defaultValue={keyword.fetchLimit ?? 20}
-              />
-            </label>
+            <Field label="排序">
+              <Select name="bilibiliOrder" defaultValue={keyword.bilibiliOrder ?? "favorite"}>
+                {BILIBILI_ORDER_OPTIONS.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="时间范围（天）">
+              <Input type="number" min={1} max={3650} name="windowDays" defaultValue={keyword.windowDays ?? 30} />
+            </Field>
+            <Field label="取数条数">
+              <Input type="number" min={1} max={500} name="fetchLimit" defaultValue={keyword.fetchLimit ?? 20} />
+            </Field>
           </>
         ) : (
           <>
-            <label className="flex flex-col gap-1">
-              点赞下限（可空）
-              <input
-                className={`${inputClass} w-28`}
-                type="number"
-                min={0}
-                name="xMinLikes"
-                defaultValue={keyword.xMinLikes ?? ""}
-              />
-            </label>
-            <label className="flex flex-col gap-1">
-              起始日期（可空）
-              <input className={inputClass} type="date" name="xSinceDate" defaultValue={keyword.xSinceDate ?? ""} />
-            </label>
+            <Field label="点赞下限（可空）">
+              <Input type="number" min={0} name="xMinLikes" defaultValue={keyword.xMinLikes ?? ""} />
+            </Field>
+            <Field label="起始日期（可空）">
+              <Input type="date" name="xSinceDate" defaultValue={keyword.xSinceDate ?? ""} />
+            </Field>
           </>
         )}
-        <button className={buttonClass} type="submit">
-          保存
-        </button>
+        <div className="flex items-end">
+          <Button type="submit">保存</Button>
+        </div>
       </Form>
-      <Form method="post">
-        <input type="hidden" name="intent" value="keyword.delete" />
-        <input type="hidden" name="id" value={keyword.id} />
-        <button className={buttonClass} type="submit">
-          删除
-        </button>
-      </Form>
+      <div className="mt-2 flex items-center justify-end border-t border-line-soft pt-2">
+        <Form method="post">
+          <input type="hidden" name="intent" value="keyword.delete" />
+          <input type="hidden" name="id" value={keyword.id} />
+          <Button type="submit" size="sm" tone="danger">
+            删除关键词
+          </Button>
+        </Form>
+      </div>
     </li>
   );
 }
@@ -241,127 +235,119 @@ function TagBlock({
   limits: { id: number; source: string; minValue: number | null; maxValue: number | null }[];
 }) {
   return (
-    <li className="space-y-3 rounded border border-neutral-400/60 p-3">
-      <div className="flex flex-wrap items-end gap-2">
+    <li className="space-y-4 rounded-tile bg-bg-sunk/40 p-3 ring-1 ring-line-soft">
+      <div className="flex flex-wrap items-end justify-between gap-2">
         <Form method="post" className="flex flex-wrap items-end gap-2">
           <input type="hidden" name="intent" value="tag.update" />
           <input type="hidden" name="id" value={tag.id} />
-          <label className="flex flex-col gap-1 text-sm">
-            标签名称
-            <input className={inputClass} name="name" defaultValue={tag.name} required />
-          </label>
-          <button className={buttonClass} type="submit">
-            重命名
-          </button>
+          <div className="w-56">
+            <Field label="标签名称">
+              <Input name="name" defaultValue={tag.name} required />
+            </Field>
+          </div>
+          <Button type="submit">重命名</Button>
         </Form>
         <Form method="post">
           <input type="hidden" name="intent" value="tag.delete" />
           <input type="hidden" name="id" value={tag.id} />
-          <button className={buttonClass} type="submit">
+          <Button type="submit" size="sm" tone="danger">
             删除标签
-          </button>
+          </Button>
         </Form>
       </div>
 
-      <h4 className="text-sm font-semibold">关键词</h4>
-      {keywords.length === 0 ? (
-        <p className="text-sm opacity-70">还没有关键词。</p>
-      ) : (
-        <ul className="space-y-2">
-          {keywords.map((keyword) => (
-            <KeywordRow key={keyword.id} keyword={keyword} />
-          ))}
-        </ul>
-      )}
-      <Form method="post" className="flex flex-wrap items-end gap-2">
+      <div className="space-y-2">
+        <h4 className="text-[13px] font-semibold text-ink-2">关键词</h4>
+        {keywords.length === 0 ? (
+          <p className="text-[12.5px] text-ink-4">还没有关键词。</p>
+        ) : (
+          <ul className="space-y-2">
+            {keywords.map((keyword) => (
+              <KeywordRow key={keyword.id} keyword={keyword} />
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <Form
+        method="post"
+        className="grid items-end gap-3 rounded-tile bg-surface/60 p-3 ring-1 ring-line-soft sm:grid-cols-[110px_minmax(0,1fr)_110px_120px_120px_auto]"
+      >
         <input type="hidden" name="intent" value="keyword.create" />
         <input type="hidden" name="tagId" value={tag.id} />
-        <label className="flex flex-col gap-1 text-sm">
-          信源
-          <select className={inputClass} name="source">
+        <Field label="信源">
+          <Select name="source">
             <option value="bilibili">B站</option>
             <option value="x">X</option>
-          </select>
-        </label>
-        <label className="flex flex-col gap-1 text-sm">
-          搜索词
-          <input className={inputClass} name="searchTerm" required />
-        </label>
-        <label className="flex flex-col gap-1 text-sm">
-          B站排序
-          <select className={inputClass} name="bilibiliOrder">
-            <option value="favorite">收藏</option>
-            <option value="comment">评论</option>
-            <option value="like">点赞</option>
-            <option value="latest">最新</option>
-          </select>
-        </label>
-        <label className="flex flex-col gap-1 text-sm">
-          B站时间范围（天）
-          <input className={`${inputClass} w-24`} type="number" min={1} max={3650} name="windowDays" defaultValue={30} />
-        </label>
-        <label className="flex flex-col gap-1 text-sm">
-          B站取数条数
-          <input className={`${inputClass} w-24`} type="number" min={1} max={500} name="fetchLimit" defaultValue={20} />
-        </label>
-        <label className="flex flex-col gap-1 text-sm">
-          X 点赞下限（可空）
-          <input className={`${inputClass} w-28`} type="number" min={0} name="xMinLikes" />
-        </label>
-        <label className="flex flex-col gap-1 text-sm">
-          X 起始日期（可空）
-          <input className={inputClass} type="date" name="xSinceDate" />
-        </label>
-        <button className={buttonClass} type="submit">
-          添加关键词
-        </button>
+          </Select>
+        </Field>
+        <Field label="搜索词">
+          <Input name="searchTerm" required />
+        </Field>
+        <Field label="B站排序">
+          <Select name="bilibiliOrder">
+            {BILIBILI_ORDER_OPTIONS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <Field label="B站时间范围（天）">
+          <Input type="number" min={1} max={3650} name="windowDays" defaultValue={30} />
+        </Field>
+        <Field label="B站取数条数">
+          <Input type="number" min={1} max={500} name="fetchLimit" defaultValue={20} />
+        </Field>
+        <div className="flex items-end">
+          <Button type="submit" tone="primary">
+            添加关键词
+          </Button>
+        </div>
+        <Field label="X 点赞下限（可空）">
+          <Input type="number" min={0} name="xMinLikes" />
+        </Field>
+        <Field label="X 起始日期（可空）">
+          <Input type="date" name="xSinceDate" />
+        </Field>
       </Form>
 
-      <h4 className="text-sm font-semibold">互动量上下限</h4>
-      <p className="text-xs opacity-70">
-        下限可空。B站按收藏数、X 按点赞数筛选；两边都留空表示不设上下限。
-      </p>
       <div className="space-y-2">
+        <h4 className="text-[13px] font-semibold text-ink-2">互动量上下限</h4>
+        <p className="text-[12px] leading-relaxed text-ink-4">
+          下限可空。B站按收藏数、X 按点赞数筛选；两边都留空表示不设上下限。
+        </p>
         {(["bilibili", "x"] as const).map((source) => {
           const limit = limits.find((entry) => entry.source === source);
           return (
-            <div key={source} className="flex flex-wrap items-end gap-2 text-sm">
-              <span className="w-10">{source === "bilibili" ? "B站" : "X"}</span>
+            <div
+              key={source}
+              className="flex flex-wrap items-end gap-2 rounded-tile bg-surface/60 p-3 ring-1 ring-line-soft"
+            >
+              <span className="w-10 pb-2 text-[13px] text-ink-2">{source === "bilibili" ? "B站" : "X"}</span>
               <Form method="post" className="flex flex-wrap items-end gap-2">
                 <input type="hidden" name="intent" value="limit.save" />
                 <input type="hidden" name="tagId" value={tag.id} />
                 <input type="hidden" name="source" value={source} />
-                <label className="flex flex-col gap-1">
-                  下限
-                  <input
-                    className={`${inputClass} w-28`}
-                    type="number"
-                    min={0}
-                    name="minValue"
-                    defaultValue={limit?.minValue ?? ""}
-                  />
-                </label>
-                <label className="flex flex-col gap-1">
-                  上限
-                  <input
-                    className={`${inputClass} w-28`}
-                    type="number"
-                    min={0}
-                    name="maxValue"
-                    defaultValue={limit?.maxValue ?? ""}
-                  />
-                </label>
-                <button className={buttonClass} type="submit">
-                  保存上下限
-                </button>
+                <div className="w-28">
+                  <Field label="下限">
+                    <Input type="number" min={0} name="minValue" defaultValue={limit?.minValue ?? ""} />
+                  </Field>
+                </div>
+                <div className="w-28">
+                  <Field label="上限">
+                    <Input type="number" min={0} name="maxValue" defaultValue={limit?.maxValue ?? ""} />
+                  </Field>
+                </div>
+                <Button type="submit">保存上下限</Button>
               </Form>
               {limit ? (
                 <Form method="post">
                   <input type="hidden" name="intent" value="limit.delete" />
                   <input type="hidden" name="id" value={limit.id} />
-                  <button className={buttonClass} type="submit">
+                  <Button type="submit" size="sm" tone="danger">
                     清除
-                  </button>
+                  </Button>
                 </Form>
               ) : null}
             </div>
@@ -395,183 +381,193 @@ export default function AdminConfig() {
   }
 
   return (
-    <section className="space-y-6">
-      <h1 className="text-2xl font-semibold">主题、标签与关键词</h1>
-      <p className="text-sm opacity-70">
-        配置改完立即生效：采集脚本每轮开始时通过接口读取最新配置，不需要重启服务。
-      </p>
-
+    <AdminPage
+      title="主题、标签与关键词"
+      subtitle="改完立即生效：采集脚本每轮开始时通过接口读取最新配置，不需要重启服务。"
+    >
       {actionData?.error ? (
-        <p role="alert" className="rounded border border-red-500 bg-red-500/10 px-3 py-2 text-sm">
+        <p role="alert" className="mb-4 rounded-control bg-hot-soft px-3 py-2 text-[13px] text-hot">
           {actionData.error}
         </p>
       ) : null}
 
-      {snapshot.topics.length === 0 ? <p className="text-sm opacity-70">还没有主题，先添加一个。</p> : null}
+      <div className="space-y-6">
+        {snapshot.topics.length === 0 ? (
+          <Card title="主题">
+            <Empty>还没有主题，先添加一个。</Empty>
+          </Card>
+        ) : null}
 
-      <div className="space-y-4">
         {snapshot.topics.map((topic) => {
           const subscriptions = subscriptionsByTopic.get(topic.id) ?? [];
           return (
-            <article key={topic.id} className="space-y-4 rounded border border-neutral-400 p-4">
-              <h2 className="text-xl font-semibold">{topic.name}</h2>
-              <div className="flex flex-wrap items-start gap-3">
-                <Form method="post" className="flex flex-1 flex-wrap items-end gap-2">
+            <Card
+              key={topic.id}
+              title={topic.name}
+              right={
+                <Form method="post">
+                  <input type="hidden" name="intent" value="topic.delete" />
+                  <input type="hidden" name="id" value={topic.id} />
+                  <Button type="submit" size="sm" tone="danger">
+                    删除主题
+                  </Button>
+                </Form>
+              }
+            >
+              <div className="space-y-5">
+                <Form
+                  method="post"
+                  className="grid items-end gap-3 sm:grid-cols-[220px_minmax(0,1fr)_auto]"
+                >
                   <input type="hidden" name="intent" value="topic.update" />
                   <input type="hidden" name="id" value={topic.id} />
-                  <label className="flex flex-col gap-1 text-sm">
-                    主题名称
-                    <input className={inputClass} name="name" defaultValue={topic.name} required />
-                  </label>
-                  <label className="flex min-w-72 flex-1 flex-col gap-1 text-sm">
-                    兴趣画像
-                    <textarea
-                      className={inputClass}
+                  <Field label="主题名称">
+                    <Input name="name" defaultValue={topic.name} required />
+                  </Field>
+                  <Field label="兴趣画像">
+                    <Textarea
                       name="interestProfile"
                       rows={3}
                       defaultValue={topic.interestProfile}
                       placeholder="描述你在这个主题里关心什么"
                     />
-                  </label>
-                  <button className={buttonClass} type="submit">
-                    保存主题
-                  </button>
+                  </Field>
+                  <div className="flex items-end">
+                    <Button type="submit" tone="primary">
+                      保存主题
+                    </Button>
+                  </div>
                 </Form>
-                <Form method="post">
-                  <input type="hidden" name="intent" value="topic.delete" />
-                  <input type="hidden" name="id" value={topic.id} />
-                  <button className={buttonClass} type="submit">
-                    删除主题
-                  </button>
-                </Form>
+
+                <section className="space-y-2">
+                  <h3 className="text-[13px] font-semibold text-ink-2">标签</h3>
+                  {topic.tags.length === 0 ? (
+                    <p className="text-[12.5px] text-ink-4">这个主题还没有标签。</p>
+                  ) : (
+                    <ul className="space-y-3">
+                      {topic.tags.map((tag) => (
+                        <TagBlock
+                          key={tag.id}
+                          tag={tag}
+                          keywords={keywordsByTag.get(tag.id) ?? []}
+                          limits={limitsByTag.get(tag.id) ?? []}
+                        />
+                      ))}
+                    </ul>
+                  )}
+                  <Form method="post" className="flex flex-wrap items-end gap-2">
+                    <input type="hidden" name="intent" value="tag.create" />
+                    <input type="hidden" name="topicId" value={topic.id} />
+                    <div className="w-56">
+                      <Field label="新标签名称">
+                        <Input name="name" required />
+                      </Field>
+                    </div>
+                    <Button type="submit">添加标签</Button>
+                  </Form>
+                </section>
+
+                <section className="space-y-2">
+                  <h3 className="text-[13px] font-semibold text-ink-2">监控的公众号</h3>
+                  {subscriptions.length === 0 ? (
+                    <p className="text-[12.5px] text-ink-4">这个主题还没有监控任何公众号。</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {subscriptions.map((subscription) => (
+                        <li key={subscription.id} className="flex flex-wrap items-end gap-2">
+                          <Form method="post" className="flex flex-wrap items-end gap-2">
+                            <input type="hidden" name="intent" value="wechat.update" />
+                            <input type="hidden" name="id" value={subscription.id} />
+                            <div className="w-52">
+                              <Field label="公众号名称">
+                                <Input name="accountName" defaultValue={subscription.accountName} required />
+                              </Field>
+                            </div>
+                            <div className="w-44">
+                              <Field label="公众号 ID（可空）">
+                                <Input name="accountId" defaultValue={subscription.accountId ?? ""} />
+                              </Field>
+                            </div>
+                            <Button type="submit">保存</Button>
+                          </Form>
+                          <Form method="post">
+                            <input type="hidden" name="intent" value="wechat.delete" />
+                            <input type="hidden" name="id" value={subscription.id} />
+                            <Button type="submit" size="sm" tone="danger">
+                              删除
+                            </Button>
+                          </Form>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <Form method="post" className="flex flex-wrap items-end gap-2">
+                    <input type="hidden" name="intent" value="wechat.create" />
+                    <input type="hidden" name="topicId" value={topic.id} />
+                    <div className="w-52">
+                      <Field label="公众号名称">
+                        <Input name="accountName" required />
+                      </Field>
+                    </div>
+                    <div className="w-44">
+                      <Field label="公众号 ID（可空）">
+                        <Input name="accountId" />
+                      </Field>
+                    </div>
+                    <Button type="submit">添加公众号</Button>
+                  </Form>
+                </section>
               </div>
-
-              <h3 className="text-lg font-semibold">标签</h3>
-              {topic.tags.length === 0 ? <p className="text-sm opacity-70">这个主题还没有标签。</p> : null}
-              <ul className="space-y-3">
-                {topic.tags.map((tag) => (
-                  <TagBlock
-                    key={tag.id}
-                    tag={tag}
-                    keywords={keywordsByTag.get(tag.id) ?? []}
-                    limits={limitsByTag.get(tag.id) ?? []}
-                  />
-                ))}
-              </ul>
-              <Form method="post" className="flex flex-wrap items-end gap-2">
-                <input type="hidden" name="intent" value="tag.create" />
-                <input type="hidden" name="topicId" value={topic.id} />
-                <label className="flex flex-col gap-1 text-sm">
-                  新标签名称
-                  <input className={inputClass} name="name" required />
-                </label>
-                <button className={buttonClass} type="submit">
-                  添加标签
-                </button>
-              </Form>
-
-              <h3 className="text-lg font-semibold">监控的公众号</h3>
-              {subscriptions.length === 0 ? (
-                <p className="text-sm opacity-70">这个主题还没有监控任何公众号。</p>
-              ) : (
-                <ul className="space-y-2">
-                  {subscriptions.map((subscription) => (
-                    <li key={subscription.id} className="flex flex-wrap items-end gap-2">
-                      <Form method="post" className="flex flex-wrap items-end gap-2">
-                        <input type="hidden" name="intent" value="wechat.update" />
-                        <input type="hidden" name="id" value={subscription.id} />
-                        <label className="flex flex-col gap-1 text-sm">
-                          公众号名称
-                          <input className={inputClass} name="accountName" defaultValue={subscription.accountName} required />
-                        </label>
-                        <label className="flex flex-col gap-1 text-sm">
-                          公众号 ID（可空）
-                          <input className={inputClass} name="accountId" defaultValue={subscription.accountId ?? ""} />
-                        </label>
-                        <button className={buttonClass} type="submit">
-                          保存
-                        </button>
-                      </Form>
-                      <Form method="post">
-                        <input type="hidden" name="intent" value="wechat.delete" />
-                        <input type="hidden" name="id" value={subscription.id} />
-                        <button className={buttonClass} type="submit">
-                          删除
-                        </button>
-                      </Form>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <Form method="post" className="flex flex-wrap items-end gap-2">
-                <input type="hidden" name="intent" value="wechat.create" />
-                <input type="hidden" name="topicId" value={topic.id} />
-                <label className="flex flex-col gap-1 text-sm">
-                  公众号名称
-                  <input className={inputClass} name="accountName" required />
-                </label>
-                <label className="flex flex-col gap-1 text-sm">
-                  公众号 ID（可空）
-                  <input className={inputClass} name="accountId" />
-                </label>
-                <button className={buttonClass} type="submit">
-                  添加公众号
-                </button>
-              </Form>
-            </article>
+            </Card>
           );
         })}
+
+        <Card title="添加主题">
+          <Form method="post" className="grid items-end gap-3 sm:grid-cols-[220px_minmax(0,1fr)_auto]">
+            <input type="hidden" name="intent" value="topic.create" />
+            <Field label="主题名称">
+              <Input name="name" required />
+            </Field>
+            <Field label="兴趣画像">
+              <Textarea name="interestProfile" rows={2} placeholder="可以稍后再填" />
+            </Field>
+            <div className="flex items-end">
+              <Button type="submit" tone="primary">
+                添加主题
+              </Button>
+            </div>
+          </Form>
+        </Card>
+
+        <Card title="采集设置">
+          <Form method="post" className="flex flex-wrap items-end gap-3">
+            <input type="hidden" name="intent" value="settings.update" />
+            <div className="w-44">
+              <Field label="X 两次搜索的间隔（秒）">
+                <Input
+                  type="number"
+                  min={1}
+                  max={86400}
+                  name="xSearchIntervalSeconds"
+                  defaultValue={snapshot.settings.xSearchIntervalSeconds}
+                />
+              </Field>
+            </div>
+            <div className="w-44">
+              <Field label="X 关键词总数上限">
+                <Input
+                  type="number"
+                  min={1}
+                  max={500}
+                  name="xKeywordLimit"
+                  defaultValue={snapshot.settings.xKeywordLimit}
+                />
+              </Field>
+            </div>
+            <Button type="submit">保存设置</Button>
+          </Form>
+        </Card>
       </div>
-
-      <article className="space-y-3 rounded border border-neutral-400 p-4">
-        <h2 className="text-xl font-semibold">添加主题</h2>
-        <Form method="post" className="flex flex-wrap items-start gap-2">
-          <input type="hidden" name="intent" value="topic.create" />
-          <label className="flex flex-col gap-1 text-sm">
-            主题名称
-            <input className={inputClass} name="name" required />
-          </label>
-          <label className="flex min-w-72 flex-1 flex-col gap-1 text-sm">
-            兴趣画像
-            <textarea className={inputClass} name="interestProfile" rows={2} placeholder="可以稍后再填" />
-          </label>
-          <button className={buttonClass} type="submit">
-            添加主题
-          </button>
-        </Form>
-      </article>
-
-      <article className="space-y-3 rounded border border-neutral-400 p-4">
-        <h2 className="text-xl font-semibold">采集设置</h2>
-        <Form method="post" className="flex flex-wrap items-end gap-2">
-          <input type="hidden" name="intent" value="settings.update" />
-          <label className="flex flex-col gap-1 text-sm">
-            X 两次搜索的间隔（秒）
-            <input
-              className={`${inputClass} w-32`}
-              type="number"
-              min={1}
-              max={86400}
-              name="xSearchIntervalSeconds"
-              defaultValue={snapshot.settings.xSearchIntervalSeconds}
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-sm">
-            X 关键词总数上限
-            <input
-              className={`${inputClass} w-32`}
-              type="number"
-              min={1}
-              max={500}
-              name="xKeywordLimit"
-              defaultValue={snapshot.settings.xKeywordLimit}
-            />
-          </label>
-          <button className={buttonClass} type="submit">
-            保存设置
-          </button>
-        </Form>
-      </article>
-    </section>
+    </AdminPage>
   );
 }
