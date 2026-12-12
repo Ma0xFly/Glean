@@ -61,7 +61,7 @@ interface IngestCounts {
 }
 
 /** 内容哈希只覆盖会改变判断依据的四个字段；采集条件和互动数据变化不触发重算。 */
-function contentHash(item: ItemInput): string {
+export function contentHash(item: Pick<ItemInput, "title" | "summary" | "content" | "transcript">): string {
   const payload = [item.title, item.summary ?? null, item.content ?? null, item.transcript ?? null];
   return createHash("sha256").update(JSON.stringify(payload), "utf8").digest("hex");
 }

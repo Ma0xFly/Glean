@@ -5,7 +5,9 @@ import { ingestTokenAuth } from "./auth.ts";
 import { registerConfigRoutes } from "./config.server.ts";
 import { registerFeedRoutes } from "./feed.ts";
 import { createIngestFailureHandler, createIngestHandler, ingestBodyLimit } from "./ingest.ts";
+import { registerManualRoutes } from "./manual.ts";
 import { ensureRulesConsistent, registerRuleRoutes } from "./rules.ts";
+import { registerRunRoutes } from "./runs.ts";
 
 export interface AppOptions {
   db: DatabaseSync;
@@ -42,6 +44,10 @@ export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
   registerFeedRoutes(app, db);
   // 规则管理接口和页面 action 共用 src/server/rules.ts 里的同一套校验与重判。
   registerRuleRoutes(app, db);
+  // 手动添加不受入库令牌限制：它和后台配置一样是本机单用户操作。
+  registerManualRoutes(app, db);
+  // 运行状态页和接口共用同一份「每信源最近一轮」查询。
+  registerRunRoutes(app, db);
 
   if (staticRoot) {
     // 只有带哈希的构建资源走静态文件；其余路径交给 React Router 渲染。
