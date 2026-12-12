@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { ingestTokenAuth } from "./auth.ts";
 import { registerConfigRoutes } from "./config.server.ts";
 import { registerFeedRoutes } from "./feed.ts";
+import { registerFeedbackRoutes } from "./feedback.ts";
 import { createIngestFailureHandler, createIngestHandler, ingestBodyLimit } from "./ingest.ts";
 import { registerManualRoutes } from "./manual.ts";
 import { ensureRulesConsistent, registerRuleRoutes } from "./rules.ts";
@@ -42,6 +43,7 @@ export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
   registerConfigRoutes(app, db);
   // 信息流读取接口公开，页面和测试共用同一套查询。
   registerFeedRoutes(app, db);
+  registerFeedbackRoutes(app, db);
   // 规则管理接口和页面 action 共用 src/server/rules.ts 里的同一套校验与重判。
   registerRuleRoutes(app, db);
   // 手动添加不受入库令牌限制：它和后台配置一样是本机单用户操作。
