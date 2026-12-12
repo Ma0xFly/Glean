@@ -10,6 +10,7 @@
     "dev": "NODE_ENV=development node --watch-path=src/server src/server/index.ts",
     "build": "react-router build",
     "start": "NODE_ENV=production node src/server/index.ts",
+    "up": "mkdir -p data && docker compose up -d --build --wait",
     "test": "node --test test/*.test.ts",
     "typecheck": "react-router typegen && tsc --noEmit"
   },

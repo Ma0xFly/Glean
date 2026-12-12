@@ -350,6 +350,34 @@ test("网址归一化后去重：追踪参数、锚点、公众号四个必要�
   );
 });
 
+test("B站 分享追踪参数不改变条目身份", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const base = "https://www.bilibili.com/video/BV1example";
+  const first = await push(server, { source: "bilibili", items: [item({ title: "示例视频", url: base })] });
+  assert.equal(first.body.inserted, 1);
+  const itemId = first.body.results?.[0]?.id;
+
+  // 分享链接会带不同的追踪参数；去掉之后应该落到同一个归一化网址。
+  const tracking = [
+    "spm_id_from=333.1007",
+    "vd_source=abc",
+    "share_medium=android",
+    "share_plat=android",
+    "share_session_id=123",
+    "share_tag=abc",
+    "unique_k=xyz",
+  ];
+  for (const query of tracking) {
+    const result = await push(server, { source: "bilibili", items: [item({ title: "示例视频", url: `${base}?${query}` })] });
+    assert.equal(result.body.unchanged, 1, `参数 ${query} 应视为同一个网址`);
+    assert.equal(result.body.inserted, 0);
+    assert.equal(result.body.results?.[0]?.id, itemId);
+  }
+  assert.equal((await getFeed(server)).length, 1);
+});
+
 test("内容没变记为 unchanged，内容变化记为 updated 并更新详情", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());

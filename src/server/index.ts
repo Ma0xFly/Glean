@@ -7,6 +7,7 @@ import { createRequestHandler, type ServerBuild } from "react-router";
 import type { ViteDevServer } from "vite";
 import { createApp } from "./app.ts";
 import { openDatabase } from "./db.ts";
+import { createServerHandler, type WebHandler } from "./request.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 // process.loadEnvFile 而不是 --env-file：Node 22 的 --watch 收到不存在的 .env 会直接崩。
@@ -22,8 +23,6 @@ const PORT = Number.isInteger(configuredPort) && configuredPort >= 0 && configur
 const DATABASE_PATH = path.resolve(process.cwd(), process.env.DATABASE_PATH?.trim() || "data/glean.db");
 const INGEST_TOKEN = process.env.INGEST_TOKEN;
 
-type WebHandler = (request: Request) => Promise<Response>;
-
 const httpServer = createServer();
 const vite = await openVite(httpServer);
 const web = await openWebHandler(vite);
@@ -35,13 +34,7 @@ const app = createApp({
   staticRoot: IS_PRODUCTION ? path.join(ROOT, "build/client") : undefined,
 });
 
-const nodeHandler = getRequestListener(async (request) => {
-  const { pathname } = new URL(request.url);
-  if (pathname === "/health" || pathname.startsWith("/api/") || pathname.startsWith("/assets/")) {
-    return app.fetch(request);
-  }
-  return web(request);
-});
+const nodeHandler = getRequestListener(createServerHandler(app, web));
 
 if (vite) {
   httpServer.on("request", (req, res) => {

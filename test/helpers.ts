@@ -6,6 +6,7 @@ import path from "node:path";
 import { getRequestListener } from "@hono/node-server";
 import { createApp } from "../src/server/app.ts";
 import { openDatabase } from "../src/server/db.ts";
+import { createServerHandler, type WebHandler } from "../src/server/request.ts";
 
 export interface TestServer {
   baseUrl: string;
@@ -14,12 +15,15 @@ export interface TestServer {
 }
 
 /** 每个测试文件拿自己的临时数据库和临时端口，互不影响。 */
-export async function startTestServer(options: { ingestToken?: string } = {}): Promise<TestServer> {
+export async function startTestServer(
+  options: { ingestToken?: string; web?: WebHandler } = {},
+): Promise<TestServer> {
   const directory = mkdtempSync(path.join(tmpdir(), "glean-test-"));
   const dbPath = path.join(directory, "glean.db");
   const db = openDatabase(dbPath);
   const app = createApp({ db, ingestToken: options.ingestToken });
-  const server = createServer(getRequestListener(app.fetch));
+  const web = options.web ?? (async () => new Response("not found", { status: 404 }));
+  const server = createServer(getRequestListener(createServerHandler(app, web)));
   const listening = Promise.withResolvers<void>();
   server.once("error", listening.reject);
   server.listen(0, "127.0.0.1", listening.resolve);

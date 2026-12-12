@@ -1,8 +1,9 @@
 // 网址归一化只服务于条目身份：去掉会让同一内容变成不同键的差异，保留会影响内容的差异。
 // 做法沿用 LumenBrief：去锚点、去追踪参数、统一小写主机与 https；公众号只认四个必要参数。
 
+// B站 的分享链接会带上这些参数（spm_id_from、share_* 等），同一视频的每次分享都不同。
 const TRACKING_PARAMS =
-  /^(utm_[a-z]+|spm|from|ref|ref_src|ref_url|source|share_source|share_token|fbclid|gclid|igshid|mc_cid|mc_eid|_hsenc|_hsmi|scene|chksm|sessionid|srcid|clicktime|enterid|mkt_tok)$/i;
+  /^(utm_[a-z]+|spm|spm_id_from|vd_source|from|ref|ref_src|ref_url|source|share_source|share_token|share_medium|share_plat|share_session_id|share_tag|unique_k|fbclid|gclid|igshid|mc_cid|mc_eid|_hsenc|_hsmi|scene|chksm|sessionid|srcid|clicktime|enterid|mkt_tok)$/i;
 
 /** 返回用于全库去重的规范网址；不是 http(s) 网址时返回 null。 */
 export function normalizeUrl(input: string): string | null {
