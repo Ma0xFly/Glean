@@ -1,8 +1,8 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
-import { data, Form, Link, redirect, useLoaderData } from "react-router";
+import { data, Form, Link, redirect, useLoaderData, useRouteLoaderData } from "react-router";
 import { useState } from "react";
 import { getDatabase } from "../../src/server/database.ts";
-import { readFeed, readFeedTopics } from "../../src/server/feed.ts";
+import { readFeed } from "../../src/server/feed.ts";
 import { FEEDBACK_REASON_MAX_LENGTH, parseFeedbackInput, saveFeedback } from "../../src/server/feedback.ts";
 import {
   ActiveFilterChips,
@@ -14,6 +14,7 @@ import { FilterBarButton, PhoneBar } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
 import { EmptyState } from "../components/ui/Page";
 import { Wordmark } from "../components/Wordmark";
+import type { loader as rootLoader } from "../root";
 
 export const meta: MetaFunction = () => [
   { title: "Glean" },
@@ -36,7 +37,6 @@ export async function loader({ request }: LoaderFunctionArgs) {
     topicId,
     tagId,
     items: readFeed(db, { topicId, tagId }),
-    topics: readFeedTopics(db),
   };
 }
 
@@ -104,7 +104,9 @@ function FeedbackForm({ itemId }: { itemId: number }) {
 }
 
 export default function Home() {
-  const { items, topics, topicId, tagId } = useLoaderData<typeof loader>();
+  const { items, topicId, tagId } = useLoaderData<typeof loader>();
+  // 主题列表在根路由已经读过；首页只取条目，避免每次筛选都再查一遍主题和标签。
+  const topics = useRouteLoaderData<typeof rootLoader>("root")?.topics ?? [];
   const [sheetOpen, setSheetOpen] = useState(false);
   const filtered = topicId !== null || tagId !== null;
 

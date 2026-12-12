@@ -13,16 +13,10 @@ export async function loader() {
   return { runs: readCollectionRuns(getDatabase()) };
 }
 
-const STATUS_LABELS: Record<CollectionRunRecord["status"], string> = {
-  running: "进行中",
-  succeeded: "成功",
-  failed: "失败",
-};
-
-const TONE: Record<CollectionRunRecord["status"], "ok" | "hot" | "amber"> = {
-  succeeded: "ok",
-  failed: "hot",
-  running: "amber",
+const STATUS: Record<CollectionRunRecord["status"], { label: string; tone: "ok" | "hot" | "amber" }> = {
+  running: { label: "进行中", tone: "amber" },
+  succeeded: { label: "成功", tone: "ok" },
+  failed: { label: "失败", tone: "hot" },
 };
 
 export default function AdminRuns() {
@@ -67,8 +61,8 @@ export default function AdminRuns() {
               label: "状态",
               render: (entry) =>
                 entry.run ? (
-                  <Badge tone={TONE[entry.run.status]} dot>
-                    {STATUS_LABELS[entry.run.status]}
+                  <Badge tone={STATUS[entry.run.status].tone} dot>
+                    {STATUS[entry.run.status].label}
                   </Badge>
                 ) : (
                   <Badge tone="neutral">还没有记录</Badge>

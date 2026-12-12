@@ -12,15 +12,24 @@ import { ThemeSwitch } from "./ThemeSwitch";
 interface NavEntry {
   to: string;
   label: string;
+  /** 底部标签栏空间小，可以用更短的名字。 */
+  tabLabel?: string;
   icon: (props: { size?: number }) => ReactNode;
   end?: boolean;
 }
 
-const SECTIONS: { title: string; items: NavEntry[] }[] = [
-  { title: "内容", items: [{ to: "/", label: "新料", icon: IconList, end: true }] },
-  { title: "收录", items: [{ to: "/submit", label: "手动添加", icon: IconPlus }] },
-  { title: "管理", items: [{ to: "/admin/config", label: "后台", icon: IconMonitor }] },
-];
+const NAV: Record<"feed" | "submit" | "admin", NavEntry> = {
+  feed: { to: "/", label: "新料", icon: IconList, end: true },
+  submit: { to: "/submit", label: "手动添加", tabLabel: "添加", icon: IconPlus },
+  admin: { to: "/admin/config", label: "后台", icon: IconMonitor },
+};
+
+const navItemClass = (active: boolean) =>
+  `flex h-9 items-center gap-2.5 rounded-control px-2.5 text-[13.5px] transition-colors duration-150 ${
+    active
+      ? "bg-accent-soft font-semibold text-ink"
+      : "font-medium text-ink-3 hover:bg-bg-sunk hover:text-ink"
+  }`;
 
 /** 导航进行中的细线；150ms 内的跳转不闪一下。 */
 export function NavigationProgress({ active }: { active: boolean }) {
@@ -62,17 +71,7 @@ function useTopicParam(): string | null {
 function SidebarLink({ entry }: { entry: NavEntry }) {
   const Icon = entry.icon;
   return (
-    <NavLink
-      to={entry.to}
-      end={entry.end}
-      className={({ isActive }) =>
-        `flex h-9 items-center gap-2.5 rounded-control px-2.5 text-[13.5px] transition-colors duration-150 ${
-          isActive
-            ? "bg-accent-soft font-semibold text-ink"
-            : "font-medium text-ink-3 hover:bg-bg-sunk hover:text-ink"
-        }`
-      }
-    >
+    <NavLink to={entry.to} end={entry.end} className={({ isActive }) => navItemClass(isActive)}>
       {({ isActive }) => (
         <>
           <span className={`flex w-[20px] shrink-0 justify-center ${isActive ? "text-accent" : ""}`}>
@@ -89,12 +88,6 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
   const { pathname } = useLocation();
   const topicId = useTopicParam();
   const onFeed = pathname === "/";
-  const topicClass = (active: boolean) =>
-    `flex h-9 items-center gap-2.5 rounded-control px-2.5 text-[13.5px] transition-colors duration-150 ${
-      active
-        ? "bg-accent-soft font-semibold text-ink"
-        : "font-medium text-ink-3 hover:bg-bg-sunk hover:text-ink"
-    }`;
 
   return (
     <aside className="sticky top-0 hidden h-dvh w-[184px] shrink-0 flex-col border-r border-line bg-surface/40 px-3 pb-3.5 pt-6 lg:flex">
@@ -103,19 +96,15 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
       </Link>
 
       <nav className="scrollbar-thin -mx-1 flex-1 overflow-y-auto px-1" aria-label="主导航">
-        {SECTIONS.slice(0, 1).map((section) => (
-          <div key={section.title}>
-            <div className="px-2.5 pb-1 pt-2 text-[11px] text-ink-4">{section.title}</div>
-            {section.items.map((entry) => (
-              <SidebarLink key={entry.to} entry={entry} />
-            ))}
-          </div>
-        ))}
+        <div>
+          <div className="px-2.5 pb-1 pt-2 text-[11px] text-ink-4">浏览</div>
+          <SidebarLink entry={NAV.feed} />
+        </div>
 
         <div>
           <div className="px-2.5 pb-1 pt-4 text-[11px] text-ink-4">主题</div>
           <div className="flex flex-col gap-0.5">
-            <Link to="/" aria-current={onFeed && topicId === null ? "page" : undefined} className={topicClass(onFeed && topicId === null)}>
+            <Link to="/" aria-current={onFeed && topicId === null ? "page" : undefined} className={navItemClass(onFeed && topicId === null)}>
               <span className={`size-1.5 shrink-0 rounded-full ${onFeed && topicId === null ? "bg-accent" : "bg-line-strong"}`} aria-hidden="true" />
               <span className="min-w-0 truncate">全部</span>
             </Link>
@@ -126,7 +115,7 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
                   key={topic.id}
                   to={`/?topicId=${topic.id}`}
                   aria-current={active ? "page" : undefined}
-                  className={topicClass(active)}
+                  className={navItemClass(active)}
                 >
                   <span className={`size-1.5 shrink-0 rounded-full ${active ? "bg-accent" : "bg-line-strong"}`} aria-hidden="true" />
                   <span className="min-w-0 truncate">{topic.name}</span>
@@ -141,16 +130,14 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
           </div>
         </div>
 
-        {SECTIONS.slice(1).map((section) => (
-          <div key={section.title}>
-            <div className="px-2.5 pb-1 pt-4 text-[11px] text-ink-4">{section.title}</div>
-            <div className="flex flex-col gap-0.5">
-              {section.items.map((entry) => (
-                <SidebarLink key={entry.to} entry={entry} />
-              ))}
-            </div>
-          </div>
-        ))}
+        <div>
+          <div className="px-2.5 pb-1 pt-4 text-[11px] text-ink-4">收录</div>
+          <SidebarLink entry={NAV.submit} />
+        </div>
+        <div>
+          <div className="px-2.5 pb-1 pt-4 text-[11px] text-ink-4">管理</div>
+          <SidebarLink entry={NAV.admin} />
+        </div>
       </nav>
 
       <div className="mt-3 space-y-2.5 border-t border-line px-1 pt-3">
@@ -163,12 +150,6 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
   );
 }
 
-const TABS: NavEntry[] = [
-  { to: "/", label: "新料", icon: IconList, end: true },
-  { to: "/submit", label: "添加", icon: IconPlus },
-  { to: "/admin/config", label: "后台", icon: IconMonitor },
-];
-
 function TabBar() {
   return (
     <nav
@@ -176,7 +157,7 @@ function TabBar() {
       className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl lg:hidden"
     >
       <div className="grid h-[54px] grid-cols-4">
-        {TABS.map((tab) => {
+        {Object.values(NAV).map((tab) => {
           const Icon = tab.icon;
           return (
             <NavLink
@@ -190,7 +171,7 @@ function TabBar() {
               }
             >
               <Icon size={21} />
-              <span>{tab.label}</span>
+              <span>{tab.tabLabel ?? tab.label}</span>
             </NavLink>
           );
         })}

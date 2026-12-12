@@ -210,7 +210,7 @@ export function FeedFilters({
       <span className="mx-1.5 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
 
       <span className="shrink-0 pr-1 text-[12px] text-ink-4">标签</span>
-      <FilterPill to={feedHref(topicId, null)} active={tagId === null}>
+      <FilterPill to={feedHref(topicId, null)} active={false}>
         全部标签
       </FilterPill>
       {tagGroups(topics, topicId).flatMap((topic) =>

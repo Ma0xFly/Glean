@@ -233,17 +233,3 @@ export function Select({ children, ...props }: SelectHTMLAttributes<HTMLSelectEl
     </select>
   );
 }
-
-/** 后台卡片里的键值说明。 */
-export function KV({ items }: { items: Array<[ReactNode, ReactNode]> }) {
-  return (
-    <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1.5 text-[13px]">
-      {items.map(([key, value], index) => (
-        <div key={index} className="contents">
-          <dt className="text-ink-3">{key}</dt>
-          <dd className="min-w-0 break-words text-ink-2">{value ?? <span className="text-ink-4">—</span>}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}

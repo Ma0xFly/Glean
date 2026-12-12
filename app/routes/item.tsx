@@ -138,7 +138,7 @@ export default function Item() {
       <ReadingLayout
         aside={
           <>
-            <RailSection title="来源">
+            <RailSection title="信源">
               <div className="text-[14px] font-semibold leading-snug text-ink">{sourceLabel(item.source)}</div>
               <div className="mt-1 text-[12.5px] leading-relaxed text-ink-3">{item.author ?? "作者未知"}</div>
               <div className="mt-3 text-[12px] text-ink-4">发布时间</div>
