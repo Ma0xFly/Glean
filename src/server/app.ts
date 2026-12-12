@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import type { DatabaseSync } from "node:sqlite";
 import { ingestTokenAuth } from "./auth.ts";
 import { registerConfigRoutes } from "./config.server.ts";
+import { createIngestFailureHandler, createIngestHandler, ingestBodyLimit } from "./ingest.ts";
 
 export interface AppOptions {
   db: DatabaseSync;
@@ -24,11 +25,11 @@ export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
     return c.json({ status: databaseOk ? "ok" : "error", database: databaseOk }, databaseOk ? 200 : 503);
   });
 
-  // 业务逻辑属于 ticket 03；这里只验证鉴权中间件确实把请求放行了。
   const auth = ingestTokenAuth(ingestToken);
   app.use("/api/ingest", auth);
   app.use("/api/ingest/*", auth);
-  app.post("/api/ingest", (c) => c.json({ error: "ingest_not_implemented" }, 501));
+  app.post("/api/ingest", ingestBodyLimit, createIngestHandler(db));
+  app.post("/api/ingest/failure", createIngestFailureHandler(db));
 
   // 配置接口必须在令牌中间件之后登记，/api/ingest/config 才会先经过鉴权。
   registerConfigRoutes(app, db);
