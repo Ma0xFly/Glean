@@ -2,6 +2,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import type { DatabaseSync } from "node:sqlite";
 import { ingestTokenAuth } from "./auth.ts";
+import { registerConfigRoutes } from "./config.server.ts";
 
 export interface AppOptions {
   db: DatabaseSync;
@@ -28,6 +29,9 @@ export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
   app.use("/api/ingest", auth);
   app.use("/api/ingest/*", auth);
   app.post("/api/ingest", (c) => c.json({ error: "ingest_not_implemented" }, 501));
+
+  // 配置接口必须在令牌中间件之后登记，/api/ingest/config 才会先经过鉴权。
+  registerConfigRoutes(app, db);
 
   if (staticRoot) {
     // 只有带哈希的构建资源走静态文件；其余路径交给 React Router 渲染。

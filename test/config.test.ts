@@ -1,0 +1,381 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { startTestServer, type TestServer } from "./helpers.ts";
+
+const TOKEN = "test-ingest-token";
+
+interface AdminConfig {
+  topics: {
+    id: number;
+    name: string;
+    interestProfile: string;
+    interestProfileVersion: number;
+    tags: { id: number; topicId: number; name: string }[];
+  }[];
+  keywords: {
+    id: number;
+    tagId: number;
+    source: "bilibili" | "x";
+    searchTerm: string;
+    bilibiliOrder: string | null;
+    windowDays: number | null;
+    fetchLimit: number | null;
+    xMinLikes: number | null;
+    xSinceDate: string | null;
+  }[];
+  engagementLimits: { id: number; tagId: number; source: string; minValue: number | null; maxValue: number | null }[];
+  wechatSubscriptions: { id: number; topicId: number; accountName: string; accountId: string | null }[];
+  settings: { xSearchIntervalSeconds: number; xKeywordLimit: number };
+}
+
+interface IngestConfig {
+  keywords: {
+    topicId: number;
+    topic: string;
+    tagId: number;
+    tag: string;
+    source: "bilibili" | "x";
+    searchTerm: string;
+    order?: string;
+    windowDays?: number;
+    fetchLimit?: number;
+    minLikes?: number | null;
+    sinceDate?: string | null;
+  }[];
+  engagementLimits: { tagId: number; source: string; minValue: number | null; maxValue: number | null }[];
+  wechatSubscriptions: { topicId: number; topic: string; accountName: string; accountId: string | null }[];
+  xSearchIntervalSeconds: number;
+  xKeywordLimit: number;
+}
+
+async function admin(server: TestServer, method: string, path: string, body?: unknown): Promise<Response> {
+  return fetch(`${server.baseUrl}/api/admin${path}`, {
+    method,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+async function adminJson<T>(server: TestServer, method: string, path: string, body?: unknown): Promise<T> {
+  const response = await admin(server, method, path, body);
+  assert.ok(response.ok, `${method} ${path} 返回 ${response.status}: ${await response.clone().text()}`);
+  return (await response.json()) as T;
+}
+
+async function ingestConfig(server: TestServer, authorization = `Bearer ${TOKEN}`): Promise<IngestConfig> {
+  const response = await fetch(`${server.baseUrl}/api/ingest/config`, { headers: { Authorization: authorization } });
+  assert.equal(response.status, 200);
+  return (await response.json()) as IngestConfig;
+}
+
+async function createTopic(server: TestServer, name: string, interestProfile = ""): Promise<number> {
+  const topic = await adminJson<{ id: number }>(server, "POST", "/topics", { name, interestProfile });
+  return topic.id;
+}
+
+async function createTag(server: TestServer, topicId: number, name: string): Promise<number> {
+  const tag = await adminJson<{ id: number }>(server, "POST", "/tags", { topicId, name });
+  return tag.id;
+}
+
+test("主题、标签、关键词可以增删改，B站默认值生效", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicId = await createTopic(server, "AI 使用", "关心可落地的用法");
+  const tagId = await createTag(server, topicId, "FDE");
+
+  const created = await adminJson<{ id: number; bilibiliOrder: string; windowDays: number; fetchLimit: number }>(
+    server,
+    "POST",
+    "/keywords",
+    { tagId, source: "bilibili", searchTerm: "FDE" },
+  );
+  assert.equal(created.bilibiliOrder, "favorite");
+  assert.equal(created.windowDays, 30);
+  assert.equal(created.fetchLimit, 20);
+
+  const updated = await adminJson<{ bilibiliOrder: string; windowDays: number; fetchLimit: number }>(
+    server,
+    "PATCH",
+    `/keywords/${created.id}`,
+    { bilibiliOrder: "latest", windowDays: 7, fetchLimit: 5, searchTerm: "FDE 实践" },
+  );
+  assert.equal(updated.bilibiliOrder, "latest");
+  assert.equal(updated.windowDays, 7);
+  assert.equal(updated.fetchLimit, 5);
+
+  const snapshot = await adminJson<AdminConfig>(server, "GET", "/config");
+  assert.equal(snapshot.keywords.length, 1);
+  assert.equal(snapshot.keywords[0]!.searchTerm, "FDE 实践");
+  assert.equal(snapshot.keywords[0]!.bilibiliOrder, "latest");
+
+  await adminJson(server, "PATCH", `/topics/${topicId}`, { interestProfile: "改成另一段画像" });
+  const renamed = await adminJson<AdminConfig>(server, "GET", "/config");
+  assert.equal(renamed.topics[0]!.interestProfile, "改成另一段画像");
+  assert.equal(renamed.topics[0]!.interestProfileVersion, 1, "兴趣画像变化要升版本");
+
+  await adminJson(server, "DELETE", `/keywords/${created.id}`);
+  await adminJson(server, "DELETE", `/tags/${tagId}`);
+  await adminJson(server, "DELETE", `/topics/${topicId}`);
+  const empty = await adminJson<AdminConfig>(server, "GET", "/config");
+  assert.deepEqual(empty.topics, []);
+  assert.deepEqual(empty.keywords, []);
+});
+
+test("X 关键词的点赞下限和日期可以留空，也可以填值", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicId = await createTopic(server, "Omarchy");
+  const tagId = await createTag(server, topicId, "插件生态");
+
+  await adminJson(server, "POST", "/keywords", { tagId, source: "x", searchTerm: "omarchy plugin" });
+  const withDate = await adminJson<{ id: number }>(server, "POST", "/keywords", {
+    tagId,
+    source: "x",
+    searchTerm: "omarchy",
+    xMinLikes: 25,
+    xSinceDate: "2026-06-01",
+  });
+
+  const config = await ingestConfig(server);
+  const plain = config.keywords.find((keyword) => keyword.searchTerm === "omarchy plugin");
+  assert.ok(plain);
+  assert.equal(plain.minLikes, null);
+  assert.equal(plain.sinceDate, null);
+  assert.equal(plain.order, undefined, "X 关键词不带 B站 的采集条件");
+
+  const dated = config.keywords.find((keyword) => keyword.searchTerm === "omarchy");
+  assert.ok(dated);
+  assert.equal(dated.minLikes, 25);
+  assert.equal(dated.sinceDate, "2026-06-01");
+
+  const cleared = await adminJson<{ xMinLikes: number | null; xSinceDate: string | null }>(
+    server,
+    "PATCH",
+    `/keywords/${withDate.id}`,
+    { xMinLikes: null, xSinceDate: null },
+  );
+  assert.equal(cleared.xMinLikes, null);
+  assert.equal(cleared.xSinceDate, null);
+});
+
+test("互动量上下限按标签和信源保存，下限可以为空", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicId = await createTopic(server, "Omarchy");
+  const tagId = await createTag(server, topicId, "插件生态");
+
+  const saved = await adminJson<{ id: number; minValue: number | null; maxValue: number | null }>(
+    server,
+    "PUT",
+    "/engagement-limits",
+    { tagId, source: "bilibili", minValue: null, maxValue: 5000 },
+  );
+  assert.equal(saved.minValue, null);
+  assert.equal(saved.maxValue, 5000);
+
+  const overwritten = await adminJson<{ id: number; minValue: number | null; maxValue: number | null }>(
+    server,
+    "PUT",
+    "/engagement-limits",
+    { tagId, source: "bilibili", minValue: 100, maxValue: 9000 },
+  );
+  assert.equal(overwritten.id, saved.id, "同一标签同一信源只有一组上下限");
+  assert.equal(overwritten.minValue, 100);
+
+  await adminJson(server, "PUT", "/engagement-limits", { tagId, source: "x", minValue: null, maxValue: null });
+  const snapshot = await adminJson<AdminConfig>(server, "GET", "/config");
+  assert.deepEqual(
+    snapshot.engagementLimits.map((limit) => [limit.source, limit.minValue, limit.maxValue]),
+    [
+      ["bilibili", 100, 9000],
+      ["x", null, null],
+    ],
+  );
+
+  const invalid = await admin(server, "PUT", "/engagement-limits", { tagId, source: "x", minValue: 10, maxValue: 5 });
+  assert.equal(invalid.status, 400);
+
+  const config = await ingestConfig(server);
+  assert.deepEqual(
+    config.engagementLimits.find((limit) => limit.source === "bilibili"),
+    { tagId, source: "bilibili", minValue: 100, maxValue: 9000 },
+  );
+
+  await adminJson(server, "DELETE", `/engagement-limits/${overwritten.id}`);
+  const afterDelete = await adminJson<AdminConfig>(server, "GET", "/config");
+  assert.equal(afterDelete.engagementLimits.length, 1);
+});
+
+test("公众号按主题录入、改名、删除，删主题时一起消失", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicId = await createTopic(server, "AI 使用");
+  const subscription = await adminJson<{ id: number; accountName: string }>(server, "POST", "/wechat-subscriptions", {
+    topicId,
+    accountName: "少数派",
+  });
+  assert.equal(subscription.accountName, "少数派");
+
+  const renamed = await adminJson<{ accountName: string; accountId: string | null }>(
+    server,
+    "PATCH",
+    `/wechat-subscriptions/${subscription.id}`,
+    { accountName: "少数派 sspai", accountId: "sspai" },
+  );
+  assert.equal(renamed.accountName, "少数派 sspai");
+  assert.equal(renamed.accountId, "sspai");
+
+  const config = await ingestConfig(server);
+  assert.deepEqual(config.wechatSubscriptions, [
+    { topicId, topic: "AI 使用", accountName: "少数派 sspai", accountId: "sspai" },
+  ]);
+
+  await adminJson(server, "DELETE", `/topics/${topicId}`);
+  const afterDelete = await adminJson<AdminConfig>(server, "GET", "/config");
+  assert.deepEqual(afterDelete.wechatSubscriptions, []);
+  const configAfterDelete = await ingestConfig(server);
+  assert.deepEqual(configAfterDelete.wechatSubscriptions, []);
+});
+
+test("非法输入返回 4xx 和明确提示，不返回 500", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicId = await createTopic(server, "AI 使用");
+
+  const duplicateTopic = await admin(server, "POST", "/topics", { name: "AI 使用" });
+  assert.equal(duplicateTopic.status, 409);
+  assert.match(((await duplicateTopic.json()) as { error: string }).error, /已存在/);
+
+  const blankTopic = await admin(server, "POST", "/topics", { name: "   " });
+  assert.equal(blankTopic.status, 400);
+
+  const missingDelete = await admin(server, "DELETE", "/topics/9999");
+  assert.equal(missingDelete.status, 404);
+
+  const tagId = await createTag(server, topicId, "FDE");
+  const duplicateTag = await admin(server, "POST", "/tags", { topicId, name: "FDE" });
+  assert.equal(duplicateTag.status, 409);
+
+  const missingTag = await admin(server, "POST", "/tags", { topicId: 9999, name: "不存在" });
+  assert.equal(missingTag.status, 404);
+
+  const badSource = await admin(server, "POST", "/keywords", { tagId, source: "youtube", searchTerm: "x" });
+  assert.equal(badSource.status, 400);
+
+  const badOrder = await admin(server, "POST", "/keywords", {
+    tagId,
+    source: "bilibili",
+    searchTerm: "x",
+    bilibiliOrder: "hot",
+  });
+  assert.equal(badOrder.status, 400);
+
+  const wrongConditions = await admin(server, "POST", "/keywords", {
+    tagId,
+    source: "bilibili",
+    searchTerm: "x",
+    xMinLikes: 10,
+  });
+  assert.equal(wrongConditions.status, 400);
+
+  const badDate = await admin(server, "POST", "/keywords", {
+    tagId,
+    source: "x",
+    searchTerm: "x",
+    xSinceDate: "2026-02-30",
+  });
+  assert.equal(badDate.status, 400);
+
+  const duplicateKeyword = await admin(server, "POST", "/keywords", { tagId, source: "bilibili", searchTerm: "x" });
+  assert.equal(duplicateKeyword.status, 201);
+  const again = await admin(server, "POST", "/keywords", { tagId, source: "bilibili", searchTerm: "x" });
+  assert.equal(again.status, 409);
+
+  const missingKeywordUpdate = await admin(server, "PATCH", "/keywords/9999", { searchTerm: "y" });
+  assert.equal(missingKeywordUpdate.status, 404);
+});
+
+test("设置项默认 30 秒 / 6 个，可以修改并立即反映", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const initial = await ingestConfig(server);
+  assert.equal(initial.xSearchIntervalSeconds, 30);
+  assert.equal(initial.xKeywordLimit, 6);
+
+  const updated = await adminJson<{ xSearchIntervalSeconds: number; xKeywordLimit: number }>(
+    server,
+    "PUT",
+    "/settings",
+    { xSearchIntervalSeconds: 45, xKeywordLimit: 8 },
+  );
+  assert.deepEqual(updated, { xSearchIntervalSeconds: 45, xKeywordLimit: 8 });
+
+  const afterUpdate = await ingestConfig(server);
+  assert.equal(afterUpdate.xSearchIntervalSeconds, 45);
+  assert.equal(afterUpdate.xKeywordLimit, 8);
+
+  const invalid = await admin(server, "PUT", "/settings", { xKeywordLimit: 0 });
+  assert.equal(invalid.status, 400);
+
+  // 后台改动后不重启、不缓存：下一次请求就拿新值。
+  await adminJson(server, "PUT", "/settings", { xSearchIntervalSeconds: 12 });
+  assert.equal((await ingestConfig(server)).xSearchIntervalSeconds, 12);
+});
+
+test("GET /api/ingest/config 需要令牌，返回采集脚本所需结构", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const missing = await fetch(`${server.baseUrl}/api/ingest/config`);
+  assert.equal(missing.status, 401);
+
+  const wrong = await fetch(`${server.baseUrl}/api/ingest/config`, { headers: { Authorization: "Bearer nope" } });
+  assert.equal(wrong.status, 401);
+
+  const topicId = await createTopic(server, "Omarchy", "关心插件与主题");
+  const tagId = await createTag(server, topicId, "插件生态");
+  await adminJson(server, "POST", "/keywords", { tagId, source: "bilibili", searchTerm: "omarchy 插件" });
+  await adminJson(server, "POST", "/keywords", {
+    tagId,
+    source: "x",
+    searchTerm: "omarchy",
+    xMinLikes: 10,
+    xSinceDate: "2026-01-01",
+  });
+  await adminJson(server, "POST", "/wechat-subscriptions", { topicId, accountName: "少数派" });
+  await adminJson(server, "PUT", "/engagement-limits", { tagId, source: "bilibili", minValue: null, maxValue: 800 });
+
+  const config = await ingestConfig(server);
+  assert.deepEqual(config.keywords, [
+    {
+      topicId,
+      topic: "Omarchy",
+      tagId,
+      tag: "插件生态",
+      source: "bilibili",
+      searchTerm: "omarchy 插件",
+      order: "favorite",
+      windowDays: 30,
+      fetchLimit: 20,
+    },
+    {
+      topicId,
+      topic: "Omarchy",
+      tagId,
+      tag: "插件生态",
+      source: "x",
+      searchTerm: "omarchy",
+      minLikes: 10,
+      sinceDate: "2026-01-01",
+    },
+  ]);
+  assert.equal(config.xSearchIntervalSeconds, 30);
+  assert.equal(config.xKeywordLimit, 6);
+});
