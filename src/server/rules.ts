@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
+import { badRequest, readJsonBody } from "./http.ts";
 
 /**
  * 屏蔽规则与例外规则。
@@ -95,14 +96,14 @@ function parseIdOrThrow(value: unknown): number {
 }
 
 /**
- * 拒绝明显的嵌套量词，例如 (a+)+、(.*)*、(.+)+：
- * 这类形状在长文本上可能指数级回溯，一条规则就能拖慢整次重判。
- * 扫描分组括号，若某个分组内部已经有 *、+ 或 {n,}，而分组本身又被无上界量词修饰，就拒绝。
+ * 拒绝容易指数级回溯的形状，一条规则就能拖慢整次重判：
+ * - 分组内部已有 *、+ 或 {n,}，分组本身又被无上界量词修饰，如 (a+)+、(.*)*；
+ * - 分组内含 |（或嵌套子分组含 |），又被无上界量词修饰，如 (a|aa)+。
  * 只有明确上界的 {n,m}（含 {n}）不算无上界，因此 (ab){2} 这类写法保留。
  */
 function hasNestedQuantifier(pattern: string): boolean {
-  // 每层分组一个状态：这一层里是否出现过无上界量词；第 0 层是整条正则。
-  const unbounded: boolean[] = [false];
+  // 每层分组一个状态：层内是否出现过无上界量词、是否出现过 |；第 0 层是整条正则。
+  const groups: { unbounded: boolean; alternation: boolean }[] = [{ unbounded: false, alternation: false }];
   let escaped = false;
   let inClass = false;
 
@@ -125,23 +126,33 @@ function hasNestedQuantifier(pattern: string): boolean {
       continue;
     }
     if (char === "(") {
-      unbounded.push(false);
+      groups.push({ unbounded: false, alternation: false });
       continue;
     }
     if (char === ")") {
-      const innerUnbounded = unbounded.pop() ?? false;
+      const inner = groups.pop();
+      // 不成对的 ) 由 RegExp 编译报错，这里只负责复杂度判断。
+      if (!inner) continue;
       const next = pattern[index + 1];
       const quantified = next === "*" || next === "+" || (next === "{" && isUnboundedBrace(pattern, index + 1));
-      if (innerUnbounded && quantified) return true;
-      if (quantified) unbounded[unbounded.length - 1] = true;
+      if (quantified && (inner.unbounded || inner.alternation)) return true;
+      const parent = groups[groups.length - 1]!;
+      // 分组内容会进入父层：把危险形状向上传播，((a+))+、((a|aa))+ 也能拦住。
+      if (inner.unbounded) parent.unbounded = true;
+      if (inner.alternation) parent.alternation = true;
+      if (quantified) parent.unbounded = true;
+      continue;
+    }
+    if (char === "|") {
+      groups[groups.length - 1]!.alternation = true;
       continue;
     }
     if (char === "*" || char === "+") {
-      unbounded[unbounded.length - 1] = true;
+      groups[groups.length - 1]!.unbounded = true;
       continue;
     }
     if (char === "{" && isUnboundedBrace(pattern, index)) {
-      unbounded[unbounded.length - 1] = true;
+      groups[groups.length - 1]!.unbounded = true;
     }
   }
   return false;
@@ -167,7 +178,7 @@ function validatePattern(matchType: MatchType, pattern: string): void {
     throw new RuleError(
       400,
       "invalid_rule",
-      "正则表达式太复杂：不允许在已有量词的分组里再嵌套量词（如 (a+)+、(.*)*），以免拖慢重判",
+      "正则表达式太复杂：不允许在已有量词的分组里再嵌套量词（如 (a+)+、(.*)*），也不允许用无上界量词重复含 | 的分组（如 (a|aa)+），以免拖慢重判",
     );
   }
 }
@@ -504,14 +515,6 @@ export function deleteRule(db: DatabaseSync, kind: string, rawId: unknown): { af
 /* HTTP 接口                                                                 */
 /* ------------------------------------------------------------------------- */
 
-async function readJsonBody(c: Context): Promise<unknown> {
-  try {
-    return await c.req.json();
-  } catch {
-    throw new RuleError(400, "invalid_rule", "请求体必须是 JSON");
-  }
-}
-
 function handleRuleError(c: Context, error: unknown): Response {
   if (error instanceof RuleError) return c.json({ error: error.code, message: error.message }, error.status);
   throw error;
@@ -522,16 +525,20 @@ export function registerRuleRoutes(app: Hono, db: DatabaseSync): void {
   app.get("/api/admin/rules", (c) => c.json(readRules(db)));
 
   app.post("/api/admin/rules", async (c) => {
+    const body = await readJsonBody(c);
+    if (!body.ok) return badRequest(c, "请求体必须是 JSON");
     try {
-      return c.json(createRule(db, await readJsonBody(c)), 201);
+      return c.json(createRule(db, body.value), 201);
     } catch (error) {
       return handleRuleError(c, error);
     }
   });
 
   app.patch("/api/admin/rules/:kind/:id", async (c) => {
+    const body = await readJsonBody(c);
+    if (!body.ok) return badRequest(c, "请求体必须是 JSON");
     try {
-      return c.json(updateRule(db, c.req.param("kind"), c.req.param("id"), await readJsonBody(c)));
+      return c.json(updateRule(db, c.req.param("kind"), c.req.param("id"), body.value));
     } catch (error) {
       return handleRuleError(c, error);
     }

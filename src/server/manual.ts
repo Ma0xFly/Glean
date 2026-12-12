@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { Context, Hono } from "hono";
+import type { Hono } from "hono";
 import { z } from "zod";
+import { badRequest, readJsonBody } from "./http.ts";
 import { contentHash } from "./ingest.ts";
 import { evaluateItemBlocking } from "./rules.ts";
 import { normalizeUrl } from "./url.ts";
@@ -64,18 +65,10 @@ export function createManualItem(db: DatabaseSync, rawInput: unknown): ManualIte
   return { id };
 }
 
-async function readJsonBody(c: Context): Promise<{ ok: true; value: unknown } | { ok: false }> {
-  try {
-    return { ok: true, value: await c.req.json() };
-  } catch {
-    return { ok: false };
-  }
-}
-
 export function registerManualRoutes(app: Hono, db: DatabaseSync): void {
   app.post("/api/manual-items", async (c) => {
     const body = await readJsonBody(c);
-    if (!body.ok) return c.json({ error: "invalid_request", message: "请求体必须是 JSON" }, 400);
+    if (!body.ok) return badRequest(c, "请求体必须是 JSON");
 
     try {
       const { id } = createManualItem(db, body.value);
