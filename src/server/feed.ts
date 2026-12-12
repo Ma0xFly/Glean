@@ -113,11 +113,11 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
 }
 
 /**
- * 值得读只取点过 👍 的条目；排序和新料一致，筛选参数也复用同一套条件。
- * 反馈随条目一起返回，页面无需再逐条查详情。
+ * 值得读取点过 👍 且未被淘汰的条目：被屏蔽、超出范围等条目应同时离开新料和值得读。
+ * 排序和新料一致，筛选参数也复用同一套条件；反馈随条目一起返回，页面无需再逐条查详情。
  */
 export function readLikedFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedItem[] {
-  const clauses = ["f.verdict = 'up'"];
+  const clauses = ["f.verdict = 'up'", "i.rejection_reason IS NULL"];
   const params: number[] = [];
   pushFilterClauses(clauses, params, filter);
 

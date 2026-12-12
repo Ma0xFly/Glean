@@ -133,6 +133,16 @@ function readRejectionReason(dbPath: string, itemId: number): string | null {
   }
 }
 
+/** 模拟屏蔽规则模块重判后写入的淘汰原因；规则模块还没有读取接口。 */
+function setRejectionReason(dbPath: string, itemId: number, reason: string | null): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.prepare("UPDATE items SET rejection_reason = ? WHERE id = ?").run(reason, itemId);
+  } finally {
+    db.close();
+  }
+}
+
 test("👍 后条目离开新料、进入值得读，详情能读到反馈", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
@@ -363,6 +373,38 @@ test("值得读按发布时间倒序、未知时间最后，并沿用主题和�
   const badView = await requestJson<{ error: string }>(`${server.baseUrl}/api/feed?view=best`);
   assert.equal(badView.status, 400);
   assert.ok(badView.body.error);
+});
+
+test("已淘汰的条目即使点过 👍 也不出现在值得读", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  await push(server, "bilibili", [
+    item({ title: "先点赞再被屏蔽", url: "https://example.com/liked-then-blocked", publishedAt: "2026-07-01T00:00:00Z" }),
+  ]);
+  const itemId = (await itemByTitle(server, "先点赞再被屏蔽")).id;
+
+  const response = await feedback(server, itemId, { verdict: "up" });
+  assert.equal(response.status, 200);
+
+  const before = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
+  assert.deepEqual(
+    before.body.items.map((entry) => entry.title),
+    ["先点赞再被屏蔽"],
+  );
+
+  // 屏蔽重判后条目应同时离开新料和值得读；这里直接写库模拟规则模块的结果。
+  setRejectionReason(server.dbPath, itemId, "blocked");
+  const blocked = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
+  assert.deepEqual(blocked.body.items, []);
+
+  // 规则停用后重判把原因清回 NULL，点过的 👍 仍在，条目回到值得读。
+  setRejectionReason(server.dbPath, itemId, null);
+  const restored = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
+  assert.deepEqual(
+    restored.body.items.map((entry) => entry.title),
+    ["先点赞再被屏蔽"],
+  );
 });
 
 test("留出集满 100 条后，新的反馈都归开发集", async (t) => {
