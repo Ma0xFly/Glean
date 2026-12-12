@@ -7,7 +7,8 @@
 
 ## 开发约定（给实现 ticket 的 agent）
 
-- 按 ticket 的 issue 和 spec 做，issue 下「统筹者追加」的评论也要读。用 `implement` 技能开工；测试按 spec「测试决定」里的三个接缝来写，不测内部实现。
+- 按 ticket 的 issue 和 spec 做，issue 下「统筹者追加」的评论也要读。一次做一批 ticket 时用 `implement-spec` 技能，只做一张时用 `implement` 技能；测试按 spec「测试决定」里的三个接缝来写，不测内部实现。
+- 进入一个新的 worktree 后先运行 `npm ci`。`gh` 访问 GitHub 偶尔报 `EOF`，隔几秒重试即可。
 - 代码根是你被指派的 worktree，所有命令先进入这个目录。不要改 `/home/myx/Projects/Glean` 主仓库，也不要改别的 worktree。
 - 提交只做在你所在的 ticket 分支上。不要 push，不要合并到别的分支，不要动 `main` 和 `integration/*`。
 - 依赖已经装齐，不要新增依赖。不用 sudo，不安装系统包，不碰 `~/.hermes`、`~/.omp`。
