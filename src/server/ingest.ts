@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { createItemEvaluator } from "./rules.ts";
 import { normalizeUrl } from "./url.ts";
 
 /** 每批上限来自 spec；超限整批拒绝，避免半批写入。 */
@@ -184,6 +185,8 @@ export function createIngestHandler(db: DatabaseSync) {
 
     const counts: IngestCounts = { received: items.length, inserted: 0, updated: 0, unchanged: 0, invalid };
     const now = new Date().toISOString();
+    // 整批复用同一份规则快照：这批条目入库后马上判定，减少重复编译正则。
+    const evaluateItem = createItemEvaluator(db);
     let runId: number;
 
     db.exec("BEGIN IMMEDIATE");
@@ -233,6 +236,8 @@ export function createIngestHandler(db: DatabaseSync) {
           );
           itemId = Number(result.lastInsertRowid);
           counts.inserted += 1;
+          // 被屏蔽的条目照常入库，判定结果写进 block_hits 和 rejection_reason。
+          evaluateItem(itemId);
         } else if (existing.content_hash === hash) {
           // 内容没变：不碰模型状态，也不重新计算；只留下一笔“刚又见到”的时间。
           touchItem.run(now, existing.id);
@@ -259,6 +264,8 @@ export function createIngestHandler(db: DatabaseSync) {
           );
           itemId = existing.id;
           counts.updated += 1;
+          // 内容变了会清空模型状态和原因，所以按当前规则重新判定一次。
+          evaluateItem(itemId);
         }
 
         // keyword 属于某个标签，tagIds 漏传时用它补上归属，避免关键词信息丢失。
