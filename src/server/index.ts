@@ -7,7 +7,7 @@ import { createRequestHandler, type ServerBuild } from "react-router";
 import type { ViteDevServer } from "vite";
 import { createApp } from "./app.ts";
 import { openDatabase } from "./db.ts";
-import { createServerHandler, type WebHandler } from "./request.ts";
+import { createServerHandler, isApiPath, type WebHandler } from "./request.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 // process.loadEnvFile 而不是 --env-file：Node 22 的 --watch 收到不存在的 .env 会直接崩。
@@ -39,7 +39,7 @@ const nodeHandler = getRequestListener(createServerHandler(app, web));
 if (vite) {
   httpServer.on("request", (req, res) => {
     const pathname = (req.url ?? "/").split("?")[0]!;
-    if (pathname === "/health" || pathname.startsWith("/api/")) {
+    if (isApiPath(pathname)) {
       void nodeHandler(req, res);
       return;
     }

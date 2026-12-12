@@ -5,8 +5,13 @@ export type WebHandler = (request: Request) => Promise<Response>;
 /** GET、HEAD、OPTIONS 不改数据，跨站读取照常放行。 */
 const SAFE_METHODS: Record<string, true> = { GET: true, HEAD: true, OPTIONS: true };
 
-export function isCrossSiteWrite(request: Request): boolean {
+function isCrossSiteWrite(request: Request): boolean {
   return !SAFE_METHODS[request.method] && request.headers.get("sec-fetch-site") === "cross-site";
+}
+
+/** 健康检查和接口由 Hono 处理；开发模式也靠它决定是否绕过 Vite。 */
+export function isApiPath(pathname: string): boolean {
+  return pathname === "/health" || pathname.startsWith("/api/");
 }
 
 /**
@@ -19,7 +24,7 @@ export function createServerHandler(app: Hono, web: WebHandler): WebHandler {
       return Response.json({ error: "cross_site_request", message: "不接受跨站写请求" }, { status: 403 });
     }
     const { pathname } = new URL(request.url);
-    if (pathname === "/health" || pathname.startsWith("/api/") || pathname.startsWith("/assets/")) {
+    if (isApiPath(pathname) || pathname.startsWith("/assets/")) {
       return await app.fetch(request);
     }
     return web(request);

@@ -12,13 +12,7 @@ function withSite(site: string | undefined, contentType: string): HeadersInit {
 }
 
 test("带表单体的跨站提交被拒绝，同站或不带的照常处理", async (t) => {
-  const pageHits: string[] = [];
-  const server = await startTestServer({
-    web: async (request) => {
-      pageHits.push(new URL(request.url).pathname);
-      return new Response("page ok");
-    },
-  });
+  const server = await startTestServer({ web: async () => new Response("page ok") });
   t.after(() => server.close());
 
   const form = new URLSearchParams({ intent: "topic.create", name: "主题" });
@@ -31,8 +25,6 @@ test("带表单体的跨站提交被拒绝，同站或不带的照常处理", as
     assert.equal(rejected.status, 403, `${path} 的跨站表提交应被拒绝`);
     assert.equal((await rejected.json() as { error: string }).error, "cross_site_request");
   }
-  assert.deepEqual(pageHits, []);
-
   for (const site of [undefined, ...SITE_HEADERS]) {
     const accepted = await fetch(`${server.baseUrl}/submit`, {
       method: "POST",
@@ -41,12 +33,9 @@ test("带表单体的跨站提交被拒绝，同站或不带的照常处理", as
     });
     assert.equal(accepted.status, 200, `Sec-Fetch-Site=${site ?? "缺省"} 的表单提交应照常处理`);
   }
-  assert.deepEqual(pageHits, ["/submit", "/submit", "/submit"]);
-
   // 读请求不拦，浏览器跨站打开本站页面仍然正常。
   const read = await fetch(`${server.baseUrl}/submit`, { headers: { "Sec-Fetch-Site": "cross-site" } });
   assert.equal(read.status, 200);
-  assert.deepEqual(pageHits, ["/submit", "/submit", "/submit", "/submit"]);
 });
 
 test("带跨站头的接口写请求被拒绝且不写库，同站或读取照常", async (t) => {

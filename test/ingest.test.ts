@@ -375,7 +375,23 @@ test("B站 分享追踪参数不改变条目身份", async (t) => {
     assert.equal(result.body.inserted, 0);
     assert.equal(result.body.results?.[0]?.id, itemId);
   }
-  assert.equal((await getFeed(server)).length, 1);
+  // 带信源内部编号时，追踪参数也不能让同一条视频被判成编号冲突而无效。
+  const idBase = "https://www.bilibili.com/video/BV1withid";
+  const firstWithId = await push(server, {
+    source: "bilibili",
+    items: [item({ title: "带编号视频", url: idBase, externalId: "BV1withid" })],
+  });
+  assert.equal(firstWithId.body.inserted, 1);
+
+  const secondWithId = await push(server, {
+    source: "bilibili",
+    items: [item({ title: "带编号视频", url: `${idBase}?vd_source=abc`, externalId: "BV1withid" })],
+  });
+  assert.equal(secondWithId.body.unchanged, 1);
+  assert.equal(secondWithId.body.invalid, 0);
+  assert.equal(secondWithId.body.results?.[0]?.id, firstWithId.body.results?.[0]?.id);
+
+  assert.equal((await getFeed(server)).length, 2);
 });
 
 test("内容没变记为 unchanged，内容变化记为 updated 并更新详情", async (t) => {
