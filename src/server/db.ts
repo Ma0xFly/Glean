@@ -1,0 +1,226 @@
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+/**
+ * 迁移只追加、不修改历史条目：已发布的库按 PRAGMA user_version 逐段升级。
+ * 表结构一次定好（见 ticket 01），后续模块只改代码。
+ */
+const MIGRATIONS: readonly string[] = [
+  `
+  CREATE TABLE topics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    interest_profile TEXT NOT NULL DEFAULT '',
+    interest_profile_version INTEGER NOT NULL DEFAULT 0 CHECK (interest_profile_version >= 0),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  ) STRICT;
+
+  CREATE TABLE tags (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (topic_id, name)
+  ) STRICT;
+  CREATE INDEX tags_topic_id_idx ON tags (topic_id);
+
+  -- 采集条件只对相关信源有意义，用可空列表达，不塞进 JSON，后台表单和脚本都直接读列。
+  CREATE TABLE keywords (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    source TEXT NOT NULL CHECK (source IN ('bilibili', 'x')),
+    search_term TEXT NOT NULL,
+    bilibili_order TEXT CHECK (bilibili_order IS NULL OR bilibili_order IN ('favorite', 'comment', 'like', 'latest')),
+    window_days INTEGER CHECK (window_days IS NULL OR window_days > 0),
+    fetch_limit INTEGER CHECK (fetch_limit IS NULL OR fetch_limit > 0),
+    x_min_likes INTEGER CHECK (x_min_likes IS NULL OR x_min_likes >= 0),
+    x_since_date TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (tag_id, source, search_term)
+  ) STRICT;
+  CREATE INDEX keywords_tag_id_idx ON keywords (tag_id);
+
+  -- 一个标签在一个信源上只有一组上下限；下限为空表示不设下限。
+  CREATE TABLE engagement_limits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    source TEXT NOT NULL CHECK (source IN ('bilibili', 'x', 'wechat', 'manual')),
+    min_value INTEGER CHECK (min_value IS NULL OR min_value >= 0),
+    max_value INTEGER CHECK (max_value IS NULL OR max_value >= 0),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (tag_id, source),
+    CHECK (min_value IS NULL OR max_value IS NULL OR min_value <= max_value)
+  ) STRICT;
+
+  CREATE TABLE wechat_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    account_name TEXT NOT NULL,
+    account_id TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (topic_id, account_name)
+  ) STRICT;
+  CREATE INDEX wechat_subscriptions_topic_id_idx ON wechat_subscriptions (topic_id);
+
+  -- url_normalized 是全库去重键；互动数据单独存 JSON，避免按信源拆列。
+  -- model_status: pending=等待模型判断，processing=正在判断，done=已完成。
+  -- rejection_reason: blocked=被屏蔽，out_of_range=超出范围，disliked=点过 👎，below_threshold=未达标。
+  CREATE TABLE items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL CHECK (source IN ('bilibili', 'x', 'wechat', 'manual')),
+    collection_method TEXT NOT NULL CHECK (collection_method IN ('keyword', 'account', 'manual')),
+    search_term TEXT,
+    collection_conditions TEXT,
+    url TEXT NOT NULL,
+    url_normalized TEXT NOT NULL UNIQUE,
+    external_id TEXT,
+    title TEXT NOT NULL,
+    author TEXT,
+    published_at TEXT,
+    summary TEXT,
+    content TEXT,
+    transcript TEXT,
+    engagement TEXT,
+    content_hash TEXT NOT NULL,
+    model_status TEXT NOT NULL DEFAULT 'pending' CHECK (model_status IN ('pending', 'processing', 'done')),
+    rejection_reason TEXT CHECK (rejection_reason IS NULL OR rejection_reason IN ('blocked', 'out_of_range', 'disliked', 'below_threshold')),
+    first_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    last_seen_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (source, external_id)
+  ) STRICT;
+  CREATE INDEX items_source_idx ON items (source);
+  CREATE INDEX items_published_at_idx ON items (published_at);
+  CREATE INDEX items_model_status_idx ON items (model_status);
+  CREATE INDEX items_rejection_reason_idx ON items (rejection_reason);
+  CREATE INDEX items_content_hash_idx ON items (content_hash);
+
+  -- keyword_id 记录这条条目是经哪个关键词找到的；同一条目可属于多个标签。
+  CREATE TABLE item_tags (
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    keyword_id INTEGER REFERENCES keywords(id) ON DELETE SET NULL,
+    PRIMARY KEY (item_id, tag_id)
+  ) STRICT;
+  CREATE INDEX item_tags_tag_id_idx ON item_tags (tag_id);
+  CREATE INDEX item_tags_keyword_id_idx ON item_tags (keyword_id);
+
+  -- scope 存 'all' 或信源名；作者名只做精确匹配，正则长度由代码限制。
+  CREATE TABLE block_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_type TEXT NOT NULL CHECK (match_type IN ('keyword', 'regex', 'author')),
+    pattern TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'all' CHECK (scope IN ('all', 'bilibili', 'x', 'wechat', 'manual')),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (match_type, pattern, scope)
+  ) STRICT;
+
+  CREATE TABLE exception_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_type TEXT NOT NULL CHECK (match_type IN ('keyword', 'regex', 'author')),
+    pattern TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'all' CHECK (scope IN ('all', 'bilibili', 'x', 'wechat', 'manual')),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (match_type, pattern, scope)
+  ) STRICT;
+
+  -- 一条条目可命中多条屏蔽规则，每条命中一行；规则删除时命中记录一并消失。
+  CREATE TABLE block_hits (
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    block_rule_id INTEGER NOT NULL REFERENCES block_rules(id) ON DELETE CASCADE,
+    matched_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    PRIMARY KEY (item_id, block_rule_id)
+  ) STRICT;
+  CREATE INDEX block_hits_block_rule_id_idx ON block_hits (block_rule_id);
+
+  -- 单用户，一条条目只有一条反馈；改主意时更新这一行，标注集划分因此保持稳定。
+  CREATE TABLE feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL UNIQUE REFERENCES items(id) ON DELETE CASCADE,
+    verdict TEXT NOT NULL CHECK (verdict IN ('up', 'down')),
+    reason TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  ) STRICT;
+
+  -- 一条条目在每个主题各判一次；身份由内容哈希、主题、提示词版本、兴趣画像版本和模型共同确定。
+  CREATE TABLE model_judgments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    topic_id INTEGER NOT NULL REFERENCES topics(id) ON DELETE CASCADE,
+    content_hash TEXT NOT NULL,
+    interest_fit INTEGER NOT NULL CHECK (interest_fit BETWEEN 0 AND 3),
+    actionability INTEGER NOT NULL CHECK (actionability BETWEEN 0 AND 3),
+    is_ad INTEGER NOT NULL CHECK (is_ad IN (0, 1)),
+    reason TEXT NOT NULL,
+    highlights TEXT,
+    prompt_version INTEGER NOT NULL,
+    interest_profile_version INTEGER NOT NULL,
+    model TEXT NOT NULL,
+    judged_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    UNIQUE (item_id, topic_id, content_hash, prompt_version, interest_profile_version, model)
+  ) STRICT;
+
+  CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  ) STRICT;
+
+  CREATE TABLE collection_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL CHECK (source IN ('bilibili', 'x', 'wechat', 'manual')),
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'succeeded', 'failed')),
+    received_count INTEGER NOT NULL DEFAULT 0 CHECK (received_count >= 0),
+    inserted_count INTEGER NOT NULL DEFAULT 0 CHECK (inserted_count >= 0),
+    error TEXT
+  ) STRICT;
+  CREATE INDEX collection_runs_source_started_at_idx ON collection_runs (source, started_at DESC);
+
+  -- 每条带反馈的样本只归一个集合，归入后不再改变；留出集的验收次数记在 settings 的
+  -- holdout_evaluation_count 键里，避免为单个计数器另建表。
+  CREATE TABLE label_assignments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    feedback_id INTEGER NOT NULL UNIQUE REFERENCES feedback(id) ON DELETE CASCADE,
+    split TEXT NOT NULL CHECK (split IN ('development', 'holdout')),
+    assigned_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  ) STRICT;
+  `,
+];
+
+export function openDatabase(filename: string): DatabaseSync {
+  if (filename !== ":memory:") mkdirSync(path.dirname(filename), { recursive: true });
+  const db = new DatabaseSync(filename);
+  // WAL 必须在建表之前设置，且不能放进迁移事务；外键与忙等待跟着连接走。
+  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA foreign_keys = ON");
+  db.exec("PRAGMA busy_timeout = 5000");
+  migrate(db);
+  return db;
+}
+
+function migrate(db: DatabaseSync): void {
+  const row = db.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
+  const currentVersion = Number(row?.user_version ?? 0);
+  for (let version = currentVersion; version < MIGRATIONS.length; version += 1) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.exec(MIGRATIONS[version]!);
+      db.exec(`PRAGMA user_version = ${version + 1}`);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}

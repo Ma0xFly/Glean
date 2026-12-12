@@ -1,0 +1,38 @@
+{
+  "name": "glean",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "dev": "NODE_ENV=development node --watch-path=src/server src/server/index.ts",
+    "build": "react-router build",
+    "start": "NODE_ENV=production node src/server/index.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "react-router typegen && tsc --noEmit"
+  },
+  "dependencies": {
+    "@hono/node-server": "2.1.11",
+    "@react-router/node": "8.5.4",
+    "hono": "5.0.2",
+    "motion": "15.0.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router": "8.5.4",
+    "zod": "4.6.7",
+    "isbot": "^5"
+  },
+  "devDependencies": {
+    "@react-router/dev": "8.5.4",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}
