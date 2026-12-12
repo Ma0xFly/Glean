@@ -1,0 +1,11 @@
+Glean
+
+本项目的部分前端代码——样式变量（app/app.css）、通用组件（app/components/）、
+后台组件与后台布局——改编自 LumenBrief 提交 e0a573d 的对应文件。
+LumenBrief 的上游项目是 AIHOT。
+
+Copyright (c) 2026 数字生命卡兹克
+这些代码按 MIT 许可使用，许可全文见仓库根目录的 LICENSE。
+
+AIHOT 的名称和标志不在 MIT 许可范围内。Glean 使用自己的名称和标志，
+不包含 AIHOT 的名称、标志、图标或字体；界面文字和代码里也不使用这些名称和标志。
