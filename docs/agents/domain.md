@@ -1,18 +1,20 @@
-# Domain Docs
+# 领域文档（Domain Docs）
 
-How the engineering skills should consume this repo's domain documentation when exploring the codebase.
+> 本文是 `setup-matt-pocock-skills` 种子模板的中文版（用户要求文档用中文）。文件名、技能名和命令保持原样。
 
-## Before exploring, read these
+工程技能在浏览代码库时，应该怎样使用本仓库的领域文档。
 
-- **`GLOSSARY.md`** at the repo root, or
-- **`GLOSSARY-MAP.md`** at the repo root if it exists: it points at one `GLOSSARY.md` per context. Read each one relevant to the topic.
-- **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
+## 动手浏览之前，先读这些
 
-If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
+- 仓库根目录的 **`GLOSSARY.md`**；或者
+- 根目录的 **`GLOSSARY-MAP.md`**（如果存在）：它指向每个上下文各自的 `GLOSSARY.md`。读其中与当前话题相关的每一份。
+- **`docs/adr/`**：读与你要改动的区域有关的 ADR。多上下文仓库里，还要看 `src/<context>/docs/adr/` 下该上下文自己的决策。
 
-## File structure
+这些文件有缺的，**直接继续，不要声张**。不要指出它们不存在，也不要建议预先创建。`/domain-modeling` 技能（通过 `/grill-with-docs` 和 `/improve-codebase-architecture` 进入）会在术语或决策真正定下来时才创建它们。
 
-Single-context repo (most repos):
+## 文件结构
+
+单上下文仓库（大多数仓库）：
 
 ```
 /
@@ -23,29 +25,29 @@ Single-context repo (most repos):
 └── src/
 ```
 
-Multi-context repo (presence of `GLOSSARY-MAP.md` at the root):
+多上下文仓库（根目录有 `GLOSSARY-MAP.md`）：
 
 ```
 /
 ├── GLOSSARY-MAP.md
-├── docs/adr/                          ← system-wide decisions
+├── docs/adr/                          ← 全局决策
 └── src/
     ├── ordering/
     │   ├── GLOSSARY.md
-    │   └── docs/adr/                  ← context-specific decisions
+    │   └── docs/adr/                  ← 该上下文自己的决策
     └── billing/
         ├── GLOSSARY.md
         └── docs/adr/
 ```
 
-## Use the glossary's vocabulary
+## 使用术语表里的词汇
 
-When your output names a domain concept (in an issue title, a refactor proposal, a hypothesis, a test name), use the term as defined in `GLOSSARY.md`. Don't drift to synonyms the glossary explicitly avoids.
+当你的输出要给某个领域概念起名时（issue 标题、重构方案、假设、测试名），用 `GLOSSARY.md` 里定义的那个术语。不要漂移到术语表明确要求避免的同义词上。
 
-If the concept you need isn't in the glossary yet, that's a signal: either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
+你要用的概念还不在术语表里，这是一个信号：要么你在发明项目并不使用的说法（重新考虑），要么术语表确实有缺口（记下来，交给 `/domain-modeling`）。
 
-## Flag ADR conflicts
+## 指出与 ADR 的冲突
 
-If your output contradicts an existing ADR, surface it explicitly rather than silently overriding:
+如果你的输出与已有 ADR 相矛盾，要明确说出来，而不是悄悄覆盖：
 
-> _Contradicts ADR-0007 (event-sourced orders), but worth reopening because…_
+> _与 ADR-0007（event-sourced orders）相矛盾，但值得重新讨论，因为……_
