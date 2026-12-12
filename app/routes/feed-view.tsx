@@ -90,6 +90,9 @@ const ENGAGEMENT_LABELS: Record<string, string> = {
   forward: "转发",
   reply: "回复",
   replies: "回复",
+  // B站 接口把评论数放在 review 里，弹幕数按 spec 不收。
+  review: "评论",
+  reviews: "评论",
 };
 
 export interface EngagementEntry {
