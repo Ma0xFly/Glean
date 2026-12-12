@@ -1,9 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { getDatabase } from "./database.ts";
-
-export { getDatabase };
+import { badRequest, readJsonBody } from "./http.ts";
 
 /** 业务规则错误：带 HTTP 状态码，JSON 接口和页面 action 用同一套提示。 */
 export class ConfigError extends Error {
@@ -189,6 +187,8 @@ export interface ConfigSnapshot {
 
 /** 采集脚本每轮开始时读的配置；字段名按 issue #3 的约定固定。 */
 export interface IngestKeyword {
+  /** 关键词编号；条目入库时写进 item_tags，标明是哪个标签的哪个关键词找到的。 */
+  keywordId: number;
   topicId: number;
   topic: string;
   tagId: number;
@@ -209,6 +209,14 @@ export interface IngestConfig {
     source: "bilibili" | "x" | "wechat" | "manual";
     minValue: number | null;
     maxValue: number | null;
+  }[];
+  /** 每个标签 × B站/X 中没有 engagement_limits 行的组合；采集脚本按此提示补配置。 */
+  tagsWithoutLimits: {
+    tagId: number;
+    tag: string;
+    topicId: number;
+    topic: string;
+    source: "bilibili" | "x";
   }[];
   wechatSubscriptions: {
     topicId: number;
@@ -389,6 +397,7 @@ export function buildIngestConfig(db: DatabaseSync): IngestConfig {
 
   const keywords: IngestKeyword[] = keywordRows.map((row) => {
     const base = {
+      keywordId: row.id,
       topicId: row.topic_id,
       topic: row.topic_name,
       tagId: row.tag_id,
@@ -410,6 +419,24 @@ export function buildIngestConfig(db: DatabaseSync): IngestConfig {
   const limits = db
     .prepare("SELECT tag_id, source, min_value, max_value FROM engagement_limits ORDER BY id")
     .all() as unknown as LimitRow[];
+  // 只有「没有那一行」才算没设上下限；行存在但上下限都为 NULL 是用户主动保存过的配置。
+  const tagsWithoutLimitRows = db
+    .prepare(
+      `SELECT g.id AS tag_id, g.name AS tag_name, t.id AS topic_id, t.name AS topic_name, s.source AS source
+       FROM tags g
+       JOIN topics t ON t.id = g.topic_id
+       CROSS JOIN (SELECT 'bilibili' AS source UNION ALL SELECT 'x' AS source) s
+       LEFT JOIN engagement_limits e ON e.tag_id = g.id AND e.source = s.source
+       WHERE e.id IS NULL
+       ORDER BY g.id, s.source`,
+    )
+    .all() as unknown as {
+    tag_id: number;
+    tag_name: string;
+    topic_id: number;
+    topic_name: string;
+    source: "bilibili" | "x";
+  }[];
   const subscriptions = db
     .prepare(
       `SELECT w.topic_id, t.name AS topic_name, w.account_name, w.account_id
@@ -425,6 +452,13 @@ export function buildIngestConfig(db: DatabaseSync): IngestConfig {
       source: row.source,
       minValue: row.min_value,
       maxValue: row.max_value,
+    })),
+    tagsWithoutLimits: tagsWithoutLimitRows.map((row) => ({
+      tagId: row.tag_id,
+      tag: row.tag_name,
+      topicId: row.topic_id,
+      topic: row.topic_name,
+      source: row.source,
     })),
     wechatSubscriptions: subscriptions.map((row) => ({
       topicId: row.topic_id,
@@ -723,17 +757,16 @@ export function updateSettings(db: DatabaseSync, input: unknown): SettingsConfig
   return readSettings(db);
 }
 
-function parseId(value: string): number {
-  const parsed = parse(idSchema, Number(value));
-  return parsed;
+function parseId(value: string | undefined): number {
+  return parse(idSchema, Number(value));
 }
 
-async function readJson(c: Context): Promise<unknown> {
-  try {
-    return await c.req.json();
-  } catch {
-    throw new ConfigError(400, "请求体必须是 JSON");
-  }
+function jsonRoute(work: (c: Context, value: unknown) => Response | Promise<Response>) {
+  return async (c: Context) => {
+    const body = await readJsonBody(c);
+    if (!body.ok) return badRequest(c, "请求体必须是 JSON");
+    return work(c, body.value);
+  };
 }
 
 /**
@@ -754,43 +787,43 @@ export function registerConfigRoutes(app: Hono, db: DatabaseSync): void {
 
   admin.get("/config", (c) => c.json(readConfigSnapshot(db)));
 
-  admin.post("/topics", async (c) => c.json(createTopic(db, await readJson(c)), 201));
-  admin.patch("/topics/:id", async (c) => c.json(updateTopic(db, parseId(c.req.param("id")), await readJson(c))));
+  admin.post("/topics", jsonRoute((c, input) => c.json(createTopic(db, input), 201)));
+  admin.patch("/topics/:id", jsonRoute((c, input) => c.json(updateTopic(db, parseId(c.req.param("id")), input))));
   admin.delete("/topics/:id", (c) => {
     deleteTopic(db, parseId(c.req.param("id")));
     return c.json({ ok: true });
   });
 
-  admin.post("/tags", async (c) => c.json(createTag(db, await readJson(c)), 201));
-  admin.patch("/tags/:id", async (c) => c.json(updateTag(db, parseId(c.req.param("id")), await readJson(c))));
+  admin.post("/tags", jsonRoute((c, input) => c.json(createTag(db, input), 201)));
+  admin.patch("/tags/:id", jsonRoute((c, input) => c.json(updateTag(db, parseId(c.req.param("id")), input))));
   admin.delete("/tags/:id", (c) => {
     deleteTag(db, parseId(c.req.param("id")));
     return c.json({ ok: true });
   });
 
-  admin.post("/keywords", async (c) => c.json(createKeyword(db, await readJson(c)), 201));
-  admin.patch("/keywords/:id", async (c) => c.json(updateKeyword(db, parseId(c.req.param("id")), await readJson(c))));
+  admin.post("/keywords", jsonRoute((c, input) => c.json(createKeyword(db, input), 201)));
+  admin.patch("/keywords/:id", jsonRoute((c, input) => c.json(updateKeyword(db, parseId(c.req.param("id")), input))));
   admin.delete("/keywords/:id", (c) => {
     deleteKeyword(db, parseId(c.req.param("id")));
     return c.json({ ok: true });
   });
 
-  admin.put("/engagement-limits", async (c) => c.json(saveEngagementLimit(db, await readJson(c))));
+  admin.put("/engagement-limits", jsonRoute((c, input) => c.json(saveEngagementLimit(db, input))));
   admin.delete("/engagement-limits/:id", (c) => {
     deleteEngagementLimit(db, parseId(c.req.param("id")));
     return c.json({ ok: true });
   });
 
-  admin.post("/wechat-subscriptions", async (c) => c.json(createWechatSubscription(db, await readJson(c)), 201));
-  admin.patch("/wechat-subscriptions/:id", async (c) =>
-    c.json(updateWechatSubscription(db, parseId(c.req.param("id")), await readJson(c))),
-  );
+  admin.post("/wechat-subscriptions", jsonRoute((c, input) => c.json(createWechatSubscription(db, input), 201)));
+  admin.patch("/wechat-subscriptions/:id", jsonRoute((c, input) =>
+    c.json(updateWechatSubscription(db, parseId(c.req.param("id")), input)),
+  ));
   admin.delete("/wechat-subscriptions/:id", (c) => {
     deleteWechatSubscription(db, parseId(c.req.param("id")));
     return c.json({ ok: true });
   });
 
-  admin.put("/settings", async (c) => c.json(updateSettings(db, await readJson(c))));
+  admin.put("/settings", jsonRoute((c, input) => c.json(updateSettings(db, input))));
 
   app.route("/api/admin", admin);
 }

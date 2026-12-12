@@ -30,6 +30,7 @@ interface AdminConfig {
 
 interface IngestConfig {
   keywords: {
+    keywordId: number;
     topicId: number;
     topic: string;
     tagId: number;
@@ -43,6 +44,7 @@ interface IngestConfig {
     sinceDate?: string | null;
   }[];
   engagementLimits: { tagId: number; source: string; minValue: number | null; maxValue: number | null }[];
+  tagsWithoutLimits: { tagId: number; tag: string; topicId: number; topic: string; source: "bilibili" | "x" }[];
   wechatSubscriptions: { topicId: number; topic: string; accountName: string; accountId: string | null }[];
   xSearchIntervalSeconds: number;
   xKeywordLimit: number;
@@ -177,6 +179,11 @@ test("互动量上下限按标签和信源保存，下限可以为空", async (t
   assert.equal(saved.minValue, null);
   assert.equal(saved.maxValue, 5000);
 
+  // 只有 B站 有上下限行，X 仍然算「没设」。
+  assert.deepEqual((await ingestConfig(server)).tagsWithoutLimits, [
+    { tagId, tag: "插件生态", topicId, topic: "Omarchy", source: "x" },
+  ]);
+
   const overwritten = await adminJson<{ id: number; minValue: number | null; maxValue: number | null }>(
     server,
     "PUT",
@@ -196,6 +203,9 @@ test("互动量上下限按标签和信源保存，下限可以为空", async (t
     ],
   );
 
+  // 行存在但上下限都为空，是主动保存过的配置，不算「没设上下限」。
+  assert.deepEqual((await ingestConfig(server)).tagsWithoutLimits, []);
+
   const invalid = await admin(server, "PUT", "/engagement-limits", { tagId, source: "x", minValue: 10, maxValue: 5 });
   assert.equal(invalid.status, 400);
 
@@ -208,6 +218,9 @@ test("互动量上下限按标签和信源保存，下限可以为空", async (t
   await adminJson(server, "DELETE", `/engagement-limits/${overwritten.id}`);
   const afterDelete = await adminJson<AdminConfig>(server, "GET", "/config");
   assert.equal(afterDelete.engagementLimits.length, 1);
+  assert.deepEqual((await ingestConfig(server)).tagsWithoutLimits, [
+    { tagId, tag: "插件生态", topicId, topic: "Omarchy", source: "bilibili" },
+  ]);
 });
 
 test("公众号按主题录入、改名、删除，删主题时一起消失", async (t) => {
@@ -341,8 +354,13 @@ test("GET /api/ingest/config 需要令牌，返回采集脚本所需结构", asy
 
   const topicId = await createTopic(server, "Omarchy", "关心插件与主题");
   const tagId = await createTag(server, topicId, "插件生态");
-  await adminJson(server, "POST", "/keywords", { tagId, source: "bilibili", searchTerm: "omarchy 插件" });
-  await adminJson(server, "POST", "/keywords", {
+  const secondTagId = await createTag(server, topicId, "还没设上下限");
+  const bilibiliKeyword = await adminJson<{ id: number }>(server, "POST", "/keywords", {
+    tagId,
+    source: "bilibili",
+    searchTerm: "omarchy 插件",
+  });
+  const xKeyword = await adminJson<{ id: number }>(server, "POST", "/keywords", {
     tagId,
     source: "x",
     searchTerm: "omarchy",
@@ -355,6 +373,7 @@ test("GET /api/ingest/config 需要令牌，返回采集脚本所需结构", asy
   const config = await ingestConfig(server);
   assert.deepEqual(config.keywords, [
     {
+      keywordId: bilibiliKeyword.id,
       topicId,
       topic: "Omarchy",
       tagId,
@@ -366,6 +385,7 @@ test("GET /api/ingest/config 需要令牌，返回采集脚本所需结构", asy
       fetchLimit: 20,
     },
     {
+      keywordId: xKeyword.id,
       topicId,
       topic: "Omarchy",
       tagId,
@@ -375,6 +395,12 @@ test("GET /api/ingest/config 需要令牌，返回采集脚本所需结构", asy
       minLikes: 10,
       sinceDate: "2026-01-01",
     },
+  ]);
+  // 第一个标签只有 B站 的上下限行；第二个标签两个信源都没设，按 tagId 再按 source 排序。
+  assert.deepEqual(config.tagsWithoutLimits, [
+    { tagId, tag: "插件生态", topicId, topic: "Omarchy", source: "x" },
+    { tagId: secondTagId, tag: "还没设上下限", topicId, topic: "Omarchy", source: "bilibili" },
+    { tagId: secondTagId, tag: "还没设上下限", topicId, topic: "Omarchy", source: "x" },
   ]);
   assert.equal(config.xSearchIntervalSeconds, 30);
   assert.equal(config.xKeywordLimit, 6);
