@@ -1,7 +1,9 @@
 import { randomInt } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { Context, Hono } from "hono";
+import type { Hono } from "hono";
 import { z } from "zod";
+import { badRequest, readJsonBody } from "./http.ts";
+import { evaluateItemBlocking } from "./rules.ts";
 
 /** 原因只存一句；上限同时约束接口和页面输入框，避免两边悄悄不一致。 */
 export const FEEDBACK_REASON_MAX_LENGTH = 1000;
@@ -92,11 +94,17 @@ export function saveFeedback(
 
     // 👎 的条目归入落选列表，原因写「点过 👎」；👍 只撤销这个原因，
     // 不碰屏蔽、超出范围等由其他模块写下的原因，避免反馈把它们的结论冲掉。
+    // 两条 UPDATE 都排除 blocked 或只清 disliked，作为规则判定的防御；
+    // 紧接着按当前规则重判一次，让屏蔽状态成为权威：被屏蔽的条目不会因为
+    // 再点 👍/👎 就回到新料或值得读，规则停用后又能按反馈恢复。
     if (verdict === "down") {
-      db.prepare("UPDATE items SET rejection_reason = 'disliked' WHERE id = ?").run(itemId);
+      db.prepare("UPDATE items SET rejection_reason = 'disliked' WHERE id = ? AND rejection_reason IS NOT 'blocked'").run(
+        itemId,
+      );
     } else {
       db.prepare("UPDATE items SET rejection_reason = NULL WHERE id = ? AND rejection_reason = 'disliked'").run(itemId);
     }
+    evaluateItemBlocking(db, itemId);
 
     const assignment = db.prepare("SELECT split FROM label_assignments WHERE feedback_id = ?").get(feedbackId) as
       | { split: LabelSplit }
@@ -121,25 +129,17 @@ export function saveFeedback(
   }
 }
 
-function invalidRequest(c: Context, message: string) {
-  return c.json({ error: "invalid_request", message }, 400);
-}
-
 export function registerFeedbackRoutes(app: Hono, db: DatabaseSync): void {
   app.post("/api/items/:id/feedback", async (c) => {
     const id = Number(c.req.param("id"));
     // 与详情读取一致：非法编号和查无此条对客户端都是 404，不暴露编号规则。
     if (!Number.isInteger(id) || id <= 0) return c.json({ error: "not_found", message: "条目不存在" }, 404);
 
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return invalidRequest(c, "请求体必须是 JSON");
-    }
+    const body = await readJsonBody(c);
+    if (!body.ok) return badRequest(c, "请求体必须是 JSON");
 
-    const parsed = parseFeedbackInput(body);
-    if (!parsed.ok) return invalidRequest(c, parsed.message);
+    const parsed = parseFeedbackInput(body.value);
+    if (!parsed.ok) return badRequest(c, parsed.message);
 
     const result = saveFeedback(db, id, parsed.value.verdict, parsed.value.reason);
     if (!result.ok) return c.json({ error: "not_found", message: "条目不存在" }, 404);

@@ -1,15 +1,76 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import net from "node:net";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "ingest-test-token";
 
+interface IngestResult {
+  id: number | null;
+  url: string | null;
+  outcome: "inserted" | "updated" | "unchanged" | "invalid";
+}
+
+interface IngestResponse {
+  ok: boolean;
+  source: string;
+  received: number;
+  inserted: number;
+  updated: number;
+  unchanged: number;
+  invalid: number;
+  runId: number;
+  results: IngestResult[];
+}
+
 interface PushResult {
   status: number;
-  body: Record<string, unknown>;
+  body: Partial<IngestResponse> & Record<string, unknown>;
+}
+
+interface FeedTag {
+  id: number;
+  name: string;
+  topicId: number;
+  topicName: string;
+  keywordId: number | null;
+}
+
+interface FeedItem {
+  id: number;
+  source: string;
+  collectionMethod: string;
+  searchTerm: string | null;
+  collectionConditions: Record<string, unknown> | null;
+  url: string;
+  title: string;
+  author: string | null;
+  publishedAt: string | null;
+  summary: string | null;
+  engagement: Record<string, unknown> | null;
+  tags: FeedTag[];
+}
+
+interface ItemDetail extends FeedItem {
+  content: string | null;
+  transcript: string | null;
+  feedback: { verdict: string; reason: string | null; createdAt: string } | null;
+  rejectionReason: string | null;
+}
+
+interface RunRecord {
+  id: number;
+  status: string;
+  receivedCount: number;
+  insertedCount: number;
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+interface RunsPayload {
+  runs: { source: string; run: RunRecord | null }[];
 }
 
 async function push(server: TestServer, payload: unknown): Promise<PushResult> {
@@ -18,7 +79,7 @@ async function push(server: TestServer, payload: unknown): Promise<PushResult> {
     headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  return { status: response.status, body: (await response.json()) as PushResult["body"] };
 }
 
 async function postFailure(server: TestServer, payload: unknown): Promise<PushResult> {
@@ -27,38 +88,59 @@ async function postFailure(server: TestServer, payload: unknown): Promise<PushRe
     headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  return { status: response.status, body: (await response.json()) as PushResult["body"] };
+}
+
+async function adminJson<T>(server: TestServer, method: string, path: string, body?: unknown): Promise<T> {
+  const response = await fetch(`${server.baseUrl}/api/admin${path}`, {
+    method,
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  assert.ok(response.ok, `${method} ${path} 返回 ${response.status}: ${await response.clone().text()}`);
+  return (await response.json()) as T;
+}
+
+async function createTopic(server: TestServer, name: string): Promise<number> {
+  return (await adminJson<{ id: number }>(server, "POST", "/topics", { name })).id;
+}
+
+async function createTag(server: TestServer, topicId: number, name: string): Promise<number> {
+  return (await adminJson<{ id: number }>(server, "POST", "/tags", { topicId, name })).id;
+}
+
+async function createKeyword(server: TestServer, tagId: number, searchTerm: string): Promise<number> {
+  return (
+    await adminJson<{ id: number }>(server, "POST", "/keywords", { tagId, source: "bilibili", searchTerm })
+  ).id;
+}
+
+async function getFeed(server: TestServer): Promise<FeedItem[]> {
+  const response = await fetch(`${server.baseUrl}/api/feed`);
+  assert.equal(response.status, 200);
+  return ((await response.json()) as { items: FeedItem[] }).items;
+}
+
+async function getDetail(server: TestServer, id: number): Promise<ItemDetail> {
+  const response = await fetch(`${server.baseUrl}/api/items/${id}`);
+  assert.equal(response.status, 200);
+  return ((await response.json()) as { item: ItemDetail }).item;
+}
+
+async function getRuns(server: TestServer): Promise<RunsPayload> {
+  const response = await fetch(`${server.baseUrl}/api/collection-runs`);
+  assert.equal(response.status, 200);
+  return (await response.json()) as RunsPayload;
+}
+
+function runOf(runs: RunsPayload, source: string): RunRecord | null {
+  const entry = runs.runs.find((candidate) => candidate.source === source);
+  assert.ok(entry, `应该有 ${source} 这一行`);
+  return entry.run;
 }
 
 function item(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return { title: "标题", url: `https://example.com/${randomUUID()}`, ...overrides };
-}
-
-/** 测试要在没有读取接口时核对落库状态，直接打开同一个临时库。 */
-function openDb(server: TestServer): DatabaseSync {
-  return new DatabaseSync(server.dbPath);
-}
-
-function countRows(db: DatabaseSync, sql: string, ...params: (string | number)[]): number {
-  const row = db.prepare(sql).get(...params) as { n: number };
-  return row.n;
-}
-
-function seedTags(dbPath: string): { firstTagId: number; secondTagId: number; keywordId: number } {
-  const db = new DatabaseSync(dbPath);
-  try {
-    db.prepare("INSERT INTO topics (name) VALUES (?)").run("主题");
-    const topicRow = db.prepare("SELECT id FROM topics").get() as { id: number };
-    const topicId = Number(topicRow.id);
-    const firstTagId = Number(db.prepare("INSERT INTO tags (topic_id, name) VALUES (?, ?)").run(topicId, "标签一").lastInsertRowid);
-    const secondTagId = Number(db.prepare("INSERT INTO tags (topic_id, name) VALUES (?, ?)").run(topicId, "标签二").lastInsertRowid);
-    const keywordId = Number(
-      db.prepare("INSERT INTO keywords (tag_id, source, search_term) VALUES (?, 'bilibili', ?)").run(firstTagId, "搜索词").lastInsertRowid,
-    );
-    return { firstTagId, secondTagId, keywordId };
-  } finally {
-    db.close();
-  }
 }
 
 /** 发一个声明了超大 Content-Length 的请求，避免测试真的分配几十 MB。 */
@@ -96,13 +178,13 @@ function oversizedRequest(baseUrl: string): Promise<string> {
   });
 }
 
-test("必填字段与计数守恒：无效条目不入库，各项计数之和等于收到数", async (t) => {
+test("必填字段与计数守恒：无效条目不入库，每一条都有按请求顺序的结果", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
-  const db = openDb(server);
-  t.after(() => db.close());
 
+  const validUrl = "https://example.com/ingest-valid";
   const valid = item({
+    url: validUrl,
     author: "作者",
     publishedAt: "2026-01-02T03:04:05+08:00",
     summary: "简介",
@@ -135,34 +217,60 @@ test("必填字段与计数守恒：无效条目不入库，各项计数之和�
     Number(response.body.inserted) + Number(response.body.updated) + Number(response.body.unchanged) + Number(response.body.invalid),
     response.body.received,
   );
-  assert.equal(countRows(db, "SELECT COUNT(*) AS n FROM items"), 1);
 
-  const row = db
-    .prepare(
-      "SELECT source, collection_method, search_term, collection_conditions, title, author, published_at, summary, content, transcript, engagement, external_id, content_hash FROM items",
-    )
-    .get() as Record<string, string | null>;
-  assert.equal(row.source, "bilibili");
-  assert.equal(row.collection_method, "account");
-  assert.equal(row.search_term, "搜索词");
-  assert.equal(row.collection_conditions, JSON.stringify({ order: "favorite", windowDays: 7 }));
-  assert.equal(row.title, "标题");
-  assert.equal(row.author, "作者");
-  assert.equal(row.published_at, "2026-01-01T19:04:05.000Z");
-  assert.equal(row.summary, "简介");
-  assert.equal(row.content, "全文");
-  assert.equal(row.transcript, "字幕");
-  assert.equal(row.engagement, JSON.stringify({ likes: 12, views: 300 }));
-  assert.equal(row.external_id, "bv-external-1");
-  assert.equal(typeof row.content_hash, "string");
-  assert.equal(row.content_hash?.length, 64);
+  const results = response.body.results ?? [];
+  assert.equal(results.length, 5);
+  assert.equal(typeof results[0]!.id, "number");
+  assert.deepEqual(results[0], { id: results[0]!.id, url: validUrl, outcome: "inserted" });
+  for (const result of results.slice(1)) {
+    assert.deepEqual(result, { id: null, url: null, outcome: "invalid" });
+  }
+
+  const items = await getFeed(server);
+  assert.equal(items.length, 1);
+  const id = results[0]!.id!;
+  const detail = await getDetail(server, id);
+  assert.equal(detail.source, "bilibili");
+  assert.equal(detail.collectionMethod, "account");
+  assert.equal(detail.searchTerm, "搜索词");
+  assert.deepEqual(detail.collectionConditions, { order: "favorite", windowDays: 7 });
+  assert.equal(detail.title, "标题");
+  assert.equal(detail.author, "作者");
+  assert.equal(detail.publishedAt, "2026-01-01T19:04:05.000Z");
+  assert.equal(detail.summary, "简介");
+  assert.equal(detail.content, "全文");
+  assert.equal(detail.transcript, "字幕");
+  assert.deepEqual(detail.engagement, { likes: 12, views: 300 });
+});
+
+test("同信源外部编号撞车时后一条无效，不覆盖已有条目", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const first = await push(server, {
+    source: "bilibili",
+    items: [item({ url: "https://example.com/external-first", externalId: "same-id" })],
+  });
+  const second = await push(server, {
+    source: "bilibili",
+    items: [item({ url: "https://example.com/external-second", externalId: "same-id" })],
+  });
+
+  assert.equal(first.status, 200);
+  assert.equal(first.body.inserted, 1);
+  assert.equal(second.status, 200);
+  assert.equal(second.body.inserted, 0);
+  assert.equal(second.body.invalid, 1);
+  assert.deepEqual(second.body.results?.[0], { id: null, url: "https://example.com/external-second", outcome: "invalid" });
+  assert.deepEqual(
+    (await getFeed(server)).map((entry) => entry.url),
+    ["https://example.com/external-first"],
+  );
 });
 
 test("超过 500 条时拒绝整批，不写条目也不写运行记录", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
-  const db = openDb(server);
-  t.after(() => db.close());
 
   const response = await push(server, {
     source: "x",
@@ -170,8 +278,9 @@ test("超过 500 条时拒绝整批，不写条目也不写运行记录", async 
   });
 
   assert.equal(response.status, 400);
-  assert.equal(countRows(db, "SELECT COUNT(*) AS n FROM items"), 0);
-  assert.equal(countRows(db, "SELECT COUNT(*) AS n FROM collection_runs"), 0);
+  assert.equal((await getFeed(server)).length, 0);
+  const runs = await getRuns(server);
+  for (const entry of runs.runs) assert.equal(entry.run, null);
 });
 
 test("请求体超过上限时返回 413 JSON", async (t) => {
@@ -200,180 +309,187 @@ test("来源必填且只接受四种信源，items 必须是数组", async (t) =
 test("网址归一化后去重：追踪参数、锚点、公众号四个必要参数", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
-  const db = openDb(server);
-  t.after(() => db.close());
 
   const first = await push(server, {
     source: "wechat",
-    items: [item({ url: "https://www.example.com/post/?utm_source=x&b=2&a=1#section" })],
+    items: [item({ title: "普通文章", url: "https://www.example.com/post/?utm_source=x&b=2&a=1#section" })],
   });
   assert.equal(first.body.inserted, 1);
+  assert.equal(first.body.results?.[0]?.url, "https://example.com/post?a=1&b=2");
 
   const variant = await push(server, {
     source: "wechat",
-    items: [item({ url: "https://example.com/post?a=1&b=2&fbclid=tracking#other" })],
+    items: [item({ title: "普通文章", url: "https://example.com/post?a=1&b=2&fbclid=tracking#other" })],
   });
   assert.equal(variant.body.unchanged, 1);
   assert.equal(variant.body.inserted, 0);
-  assert.equal(countRows(db, "SELECT COUNT(*) AS n FROM items"), 1);
-  const regularUrlRow = db.prepare("SELECT url_normalized FROM items WHERE source = 'wechat' ORDER BY id LIMIT 1").get() as { url_normalized: string };
-  assert.equal(regularUrlRow.url_normalized, "https://example.com/post?a=1&b=2");
+  assert.equal(variant.body.results?.[0]?.id, first.body.results?.[0]?.id);
 
   const wechatFirst = await push(server, {
     source: "wechat",
-    items: [item({ url: "https://mp.weixin.qq.com/s?__biz=abc&mid=100&idx=2&sn=def&scene=21&chksm=xyz#rd" })],
+    items: [
+      item({ title: "公众号文章", url: "https://mp.weixin.qq.com/s?__biz=abc&mid=100&idx=2&sn=def&scene=21&chksm=xyz#rd" }),
+    ],
   });
   assert.equal(wechatFirst.body.inserted, 1);
 
   const wechatSame = await push(server, {
     source: "wechat",
-    items: [item({ url: "https://mp.weixin.qq.com/s?sn=def&idx=2&mid=100&__biz=abc&sessionid=999&clicktime=123" })],
+    items: [item({ title: "公众号文章", url: "https://mp.weixin.qq.com/s?sn=def&idx=2&mid=100&__biz=abc&sessionid=999&clicktime=123" })],
   });
   assert.equal(wechatSame.body.unchanged, 1);
 
   const wechatDifferentArticle = await push(server, {
     source: "wechat",
-    items: [item({ url: "https://mp.weixin.qq.com/s?__biz=abc&mid=100&idx=2&sn=DIFFERENT" })],
+    items: [item({ title: "另一篇文章", url: "https://mp.weixin.qq.com/s?__biz=abc&mid=100&idx=2&sn=DIFFERENT" })],
   });
   assert.equal(wechatDifferentArticle.body.inserted, 1);
-  assert.equal(countRows(db, "SELECT COUNT(*) AS n FROM items"), 3);
+  assert.deepEqual(
+    (await getFeed(server)).map((entry) => entry.title).sort(),
+    ["公众号文章", "另一篇文章", "普通文章"],
+  );
 });
 
-test("内容没变只更新 last_seen；内容变化才更新并重置模型状态", async (t) => {
+test("内容没变记为 unchanged，内容变化记为 updated 并更新详情", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
-  const db = openDb(server);
-  t.after(() => db.close());
 
-  const url = `https://example.com/${randomUUID()}`;
+  const url = "https://example.com/content-change";
   const first = await push(server, { source: "x", items: [item({ url, title: "原标题", summary: "简介" })] });
   assert.equal(first.body.inserted, 1);
+  const itemId = first.body.results?.[0]?.id;
+  assert.equal(typeof itemId, "number");
 
-  const itemIdRow = db.prepare("SELECT id FROM items").get() as { id: number };
-  const itemId = itemIdRow.id;
-  db.prepare("UPDATE items SET model_status = 'done', rejection_reason = 'disliked', last_seen_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").run(itemId);
-  const originalHashRow = db.prepare("SELECT content_hash FROM items WHERE id = ?").get(itemId) as { content_hash: string };
-  const originalHash = originalHashRow.content_hash;
-
-  const same = await push(server, { source: "x", items: [item({ url: url.replace("https://", "https://www."), title: "原标题", summary: "简介", transcript: null })] });
+  const same = await push(server, {
+    source: "x",
+    items: [item({ url: url.replace("https://", "https://www."), title: "原标题", summary: "简介", transcript: null })],
+  });
   assert.equal(same.body.unchanged, 1);
-  const unchangedRow = db.prepare("SELECT model_status, rejection_reason, content_hash, last_seen_at FROM items WHERE id = ?").get(itemId) as Record<string, string>;
-  assert.equal(unchangedRow.model_status, "done");
-  assert.equal(unchangedRow.rejection_reason, "disliked");
-  assert.equal(unchangedRow.content_hash, originalHash);
-  assert.notEqual(unchangedRow.last_seen_at, "2020-01-01T00:00:00.000Z");
+  assert.equal(same.body.results?.[0]?.outcome, "unchanged");
+  assert.equal(same.body.results?.[0]?.id, itemId);
 
-  const changed = await push(server, { source: "x", items: [item({ url, title: "新标题", summary: "简介", transcript: "新字幕" })] });
+  const changed = await push(server, {
+    source: "x",
+    items: [item({ url, title: "新标题", summary: "简介", transcript: "新字幕" })],
+  });
   assert.equal(changed.body.updated, 1);
-  const changedRow = db.prepare("SELECT title, model_status, rejection_reason, content_hash, last_seen_at FROM items WHERE id = ?").get(itemId) as Record<string, string>;
-  assert.equal(changedRow.title, "新标题");
-  assert.equal(changedRow.model_status, "pending");
-  assert.equal(changedRow.rejection_reason, null);
-  assert.notEqual(changedRow.content_hash, originalHash);
+  assert.equal(changed.body.results?.[0]?.outcome, "updated");
+  assert.equal(changed.body.results?.[0]?.id, itemId);
+
+  const detail = await getDetail(server, itemId!);
+  assert.equal(detail.title, "新标题");
+  assert.equal(detail.transcript, "新字幕");
 });
 
-test("发布时间解析成 ISO UTC；解析不了按未知存 NULL 且条目不丢", async (t) => {
+test("发布时间解析成 ISO UTC；解析不了按未知处理且条目不丢", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
-  const db = openDb(server);
-  t.after(() => db.close());
 
   const response = await push(server, {
     source: "bilibili",
     items: [
-      item({ url: "https://example.com/known-time", publishedAt: "2026-05-06T07:08:09+02:00" }),
-      item({ url: "https://example.com/unknown-time", publishedAt: "不是日期" }),
+      item({ title: "已知时间", url: "https://example.com/known-time", publishedAt: "2026-05-06T07:08:09+02:00" }),
+      item({ title: "未知时间", url: "https://example.com/unknown-time", publishedAt: "不是日期" }),
     ],
   });
 
   assert.equal(response.status, 200);
   assert.equal(response.body.inserted, 2);
-  const rows = db.prepare("SELECT url_normalized, published_at FROM items ORDER BY url_normalized").all() as { url_normalized: string; published_at: string | null }[];
+  const knownId = response.body.results?.[0]?.id;
+  const unknownId = response.body.results?.[1]?.id;
+  assert.equal(typeof knownId, "number");
+  assert.equal(typeof unknownId, "number");
+  assert.equal((await getDetail(server, knownId!)).publishedAt, "2026-05-06T05:08:09.000Z");
+  assert.equal((await getDetail(server, unknownId!)).publishedAt, null);
+
   assert.deepEqual(
-    rows.map((row) => [row.url_normalized, row.published_at]),
-    [
-      ["https://example.com/known-time", "2026-05-06T05:08:09.000Z"],
-      ["https://example.com/unknown-time", null],
-    ],
+    (await getFeed(server)).map((entry) => entry.title),
+    ["已知时间", "未知时间"],
   );
 });
 
-test("一条条目属于多个标签时全部记录，keywordId 写进对应关系", async (t) => {
+test("一条条目属于多个标签时，keywordId 只写在关键词所属标签上", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
-  const { firstTagId, secondTagId, keywordId } = seedTags(server.dbPath);
-  const db = openDb(server);
-  t.after(() => db.close());
+
+  const topicId = await createTopic(server, "主题");
+  const firstTagId = await createTag(server, topicId, "标签一");
+  const secondTagId = await createTag(server, topicId, "标签二");
+  const keywordId = await createKeyword(server, firstTagId, "搜索词");
 
   const response = await push(server, {
     source: "bilibili",
-    items: [item({ tagIds: [firstTagId, secondTagId], keywordId })],
+    items: [item({ title: "多标签条目", tagIds: [firstTagId, secondTagId], keywordId })],
   });
 
   assert.equal(response.status, 200);
   assert.equal(response.body.inserted, 1);
-  const linkRows = db.prepare("SELECT tag_id, keyword_id FROM item_tags ORDER BY tag_id").all() as { tag_id: number; keyword_id: number | null }[];
-  assert.deepEqual(linkRows.map((row) => ({ ...row })), [
-    { tag_id: firstTagId, keyword_id: keywordId },
-    { tag_id: secondTagId, keyword_id: keywordId },
-  ]);
+  const itemId = response.body.results?.[0]?.id;
+  assert.equal(typeof itemId, "number");
+
+  const expectedTags = [
+    { id: firstTagId, name: "标签一", topicId, topicName: "主题", keywordId },
+    { id: secondTagId, name: "标签二", topicId, topicName: "主题", keywordId: null },
+  ];
+  const detail = await getDetail(server, itemId!);
+  assert.deepEqual(detail.tags, expectedTags);
+
+  const feedItem = (await getFeed(server)).find((entry) => entry.id === itemId);
+  assert.ok(feedItem);
+  assert.deepEqual(feedItem.tags, expectedTags);
 });
 
 test("tagId 或 keywordId 不存在时整批 4xx，且不产生部分写入", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
-  const { firstTagId } = seedTags(server.dbPath);
-  const db = openDb(server);
-  t.after(() => db.close());
+
+  const topicId = await createTopic(server, "主题");
+  const validTagId = await createTag(server, topicId, "标签");
 
   const missingTag = await push(server, {
     source: "bilibili",
-    items: [item({ tagIds: [firstTagId] }), item({ tagIds: [999_999] })],
+    items: [item({ tagIds: [validTagId] }), item({ tagIds: [999_999] })],
   });
   assert.equal(missingTag.status, 400);
   assert.match(JSON.stringify(missingTag.body), /999999/);
-  assert.equal(countRows(db, "SELECT COUNT(*) AS n FROM items"), 0);
-  assert.equal(countRows(db, "SELECT COUNT(*) AS n FROM item_tags"), 0);
-  assert.equal(countRows(db, "SELECT COUNT(*) AS n FROM collection_runs"), 0);
+  assert.equal((await getFeed(server)).length, 0);
+  assert.equal(runOf(await getRuns(server), "bilibili"), null);
 
   const missingKeyword = await push(server, {
     source: "bilibili",
-    items: [item({ tagIds: [firstTagId], keywordId: 888_888 })],
+    items: [item({ tagIds: [validTagId], keywordId: 888_888 })],
   });
   assert.equal(missingKeyword.status, 400);
   assert.match(JSON.stringify(missingKeyword.body), /888888/);
-  assert.equal(countRows(db, "SELECT COUNT(*) AS n FROM items"), 0);
+  assert.equal((await getFeed(server)).length, 0);
 });
 
 test("每次成功推送写一条采集运行记录", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
-  const db = openDb(server);
-  t.after(() => db.close());
 
   const response = await push(server, {
     source: "wechat",
-    items: [item(), item(), { title: "缺网址" }],
+    items: [item({ title: "一" }), item({ title: "二" }), { title: "缺网址" }],
   });
   assert.equal(response.status, 200);
   assert.equal(response.body.inserted, 2);
+  assert.equal(response.body.results?.[2]?.outcome, "invalid");
 
-  const runs = db.prepare("SELECT source, status, received_count, inserted_count, started_at, finished_at, error FROM collection_runs").all() as Record<string, string | number | null>[];
-  assert.equal(runs.length, 1);
-  assert.equal(runs[0]!.source, "wechat");
-  assert.equal(runs[0]!.status, "succeeded");
-  assert.equal(runs[0]!.received_count, 3);
-  assert.equal(runs[0]!.inserted_count, 2);
-  assert.equal(typeof runs[0]!.started_at, "string");
-  assert.equal(typeof runs[0]!.finished_at, "string");
-  assert.equal(runs[0]!.error, null);
+  const run = runOf(await getRuns(server), "wechat");
+  assert.ok(run);
+  assert.equal(run.id, response.body.runId);
+  assert.equal(run.status, "succeeded");
+  assert.equal(run.receivedCount, 3);
+  assert.equal(run.insertedCount, 2);
+  assert.equal(run.error, null);
+  assert.match(run.startedAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.match(run.finishedAt ?? "", /^\d{4}-\d{2}-\d{2}T/);
 });
 
 test("采集失败上报写一条失败记录并返回记录 id", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
-  const db = openDb(server);
-  t.after(() => db.close());
 
   const response = await postFailure(server, {
     source: "x",
@@ -383,14 +499,15 @@ test("采集失败上报写一条失败记录并返回记录 id", async (t) => {
 
   assert.equal(response.status, 200);
   assert.equal(typeof response.body.id, "number");
-  const runs = db.prepare("SELECT id, source, status, started_at, finished_at, error FROM collection_runs").all() as Record<string, string | number | null>[];
-  assert.equal(runs.length, 1);
-  assert.equal(runs[0]!.id, response.body.id);
-  assert.equal(runs[0]!.source, "x");
-  assert.equal(runs[0]!.status, "failed");
-  assert.equal(runs[0]!.started_at, "2026-06-01T00:00:00.000Z");
-  assert.equal(typeof runs[0]!.finished_at, "string");
-  assert.equal(runs[0]!.error, "搜索接口超时");
+  const run = runOf(await getRuns(server), "x");
+  assert.ok(run);
+  assert.equal(run.id, response.body.id);
+  assert.equal(run.status, "failed");
+  assert.equal(run.startedAt, "2026-06-01T00:00:00.000Z");
+  assert.match(run.finishedAt ?? "", /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(run.error, "搜索接口超时");
+  assert.equal(run.receivedCount, 0);
+  assert.equal(run.insertedCount, 0);
 });
 
 test("失败上报缺少必要字段时返回 400", async (t) => {

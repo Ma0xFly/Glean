@@ -48,6 +48,7 @@ interface FeedTagPayload {
   name: string;
   topicId: number;
   topicName: string;
+  keywordId: number | null;
 }
 
 interface FeedItemPayload {
@@ -130,10 +131,14 @@ test("/api/feed 返回全部新料，按发布时间从新到旧，未知时间�
   assert.equal(newest.publishedAt, "2026-01-03T00:30:00.000Z");
   assert.equal(newest.summary, "最新简介");
   assert.deepEqual(newest.engagement, { views: 12000, likes: 340, favorites: 56, comments: 7 });
-  assert.deepEqual(newest.tags, [{ id: tagA1, name: "标签 A1", topicId: topicA, topicName: "主题 A" }]);
+  assert.deepEqual(newest.tags, [
+    { id: tagA1, name: "标签 A1", topicId: topicA, topicName: "主题 A", keywordId: null },
+  ]);
 
   assert.equal(feed.body.items[4]!.publishedAt, null);
-  assert.deepEqual(feed.body.items[4]!.tags, [{ id: tagB1, name: "标签 B1", topicId: topicB, topicName: "主题 B" }]);
+  assert.deepEqual(feed.body.items[4]!.tags, [
+    { id: tagB1, name: "标签 B1", topicId: topicB, topicName: "主题 B", keywordId: null },
+  ]);
 
   // 筛选栏和页面共用这份主题、标签清单。
   assert.deepEqual(feed.body.topics, [
@@ -213,7 +218,9 @@ test("/api/items/:id 返回详情，未知编号返回 404", async (t) => {
   assert.equal(detail.body.item.transcript, "字幕内容");
   assert.equal(detail.body.item.content, "全文内容");
   assert.deepEqual(detail.body.item.engagement, { views: 100, likes: 9 });
-  assert.deepEqual(detail.body.item.tags, [{ id: tag, name: "标签", topicId: topic, topicName: "主题" }]);
+  assert.deepEqual(detail.body.item.tags, [
+    { id: tag, name: "标签", topicId: topic, topicName: "主题", keywordId: null },
+  ]);
   assert.equal(detail.body.item.feedback, null);
 
   const missing = await requestJson<{ error: string }>(`${server.baseUrl}/api/items/999999`);

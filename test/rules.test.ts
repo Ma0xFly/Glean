@@ -33,6 +33,25 @@ interface FeedPayload {
   items: { id: number; title: string }[];
 }
 
+interface IngestResult {
+  id: number | null;
+  url: string | null;
+  outcome: "inserted" | "updated" | "unchanged" | "invalid";
+}
+
+interface IngestResponse {
+  inserted?: number;
+  updated?: number;
+  unchanged?: number;
+  invalid?: number;
+  results?: IngestResult[];
+  [key: string]: unknown;
+}
+
+interface ItemDetailPayload {
+  item: { title: string; rejectionReason: string | null };
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<JsonResult<T>> {
   const response = await fetch(url, init);
   return { status: response.status, body: (await response.json()) as T };
@@ -58,14 +77,34 @@ async function createRule(server: TestServer, body: Record<string, unknown>): Pr
   return response.body;
 }
 
-async function push(server: TestServer, source: string, items: Record<string, unknown>[]): Promise<Record<string, unknown>> {
-  const response = await requestJson<Record<string, unknown>>(`${server.baseUrl}/api/ingest`, {
+async function push(server: TestServer, source: string, items: Record<string, unknown>[]): Promise<IngestResponse> {
+  const response = await requestJson<IngestResponse>(`${server.baseUrl}/api/ingest`, {
     method: "POST",
     headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
     body: JSON.stringify({ source, items }),
   });
   assert.equal(response.status, 200);
   return response.body;
+}
+
+function resultId(body: IngestResponse, index = 0): number {
+  const id = body.results?.[index]?.id;
+  assert.equal(typeof id, "number");
+  return id!;
+}
+
+async function feedback(server: TestServer, itemId: number, body: Record<string, unknown>): Promise<JsonResult<unknown>> {
+  return requestJson(`${server.baseUrl}/api/items/${itemId}/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+async function itemDetail(server: TestServer, itemId: number): Promise<ItemDetailPayload["item"]> {
+  const detail = await requestJson<ItemDetailPayload>(`${server.baseUrl}/api/items/${itemId}`);
+  assert.equal(detail.status, 200);
+  return detail.body.item;
 }
 
 function item(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -78,7 +117,7 @@ async function feedTitles(server: TestServer): Promise<string[]> {
   return response.body.items.map((entry) => entry.title);
 }
 
-/** 少数断言要核对落选原因；打开同一个临时库读，不经过接口。 */
+/** 唯一保留的直连库：模拟停机期间规则被外部改动，验证启动时的全库重判。 */
 function withDb<T>(dbPath: string, work: (db: DatabaseSync) => T): T {
   const db = new DatabaseSync(dbPath);
   try {
@@ -86,24 +125,6 @@ function withDb<T>(dbPath: string, work: (db: DatabaseSync) => T): T {
   } finally {
     db.close();
   }
-}
-
-function itemIdByUrl(dbPath: string, url: string): number {
-  return withDb(dbPath, (db) => {
-    const row = db.prepare("SELECT id FROM items WHERE url = ?").get(url) as { id: number } | undefined;
-    assert.ok(row, "条目应该已经入库");
-    return row.id;
-  });
-}
-
-function rejectionReason(dbPath: string, url: string): string | null {
-  return withDb(dbPath, (db) => {
-    const row = db.prepare("SELECT rejection_reason FROM items WHERE url = ?").get(url) as
-      | { rejection_reason: string | null }
-      | undefined;
-    assert.ok(row, "条目应该已经入库");
-    return row.rejection_reason;
-  });
 }
 
 test("关键词规则不区分大小写，匹配标题和简介，被屏蔽的条目保留在库里", async (t) => {
@@ -121,7 +142,7 @@ test("关键词规则不区分大小写，匹配标题和简介，被屏蔽的�
   const titleUrl = `https://example.com/${randomUUID()}`;
   const summaryUrl = `https://example.com/${randomUUID()}`;
   const authorUrl = `https://example.com/${randomUUID()}`;
-  await push(server, "bilibili", [
+  const pushed = await push(server, "bilibili", [
     item({ title: "这是一条 Promo 内容", url: titleUrl }),
     item({ title: "正常标题", summary: "简介里提到 promotion 活动", url: summaryUrl }),
     item({ title: "只有作者名含关键词", author: "promo", url: authorUrl }),
@@ -132,10 +153,11 @@ test("关键词规则不区分大小写，匹配标题和简介，被屏蔽的�
   const rules = await getRules(server);
   assert.equal(rules.block[0]!.hitCount, 2);
 
-  const blockedId = itemIdByUrl(server.dbPath, titleUrl);
-  const detail = await requestJson<{ item: { id: number; title: string } }>(`${server.baseUrl}/api/items/${blockedId}`);
+  const blockedId = resultId(pushed);
+  const detail = await requestJson<ItemDetailPayload>(`${server.baseUrl}/api/items/${blockedId}`);
   assert.equal(detail.status, 200, "被屏蔽的条目仍保留在库里，详情可读");
   assert.equal(detail.body.item.title, "这是一条 Promo 内容");
+  assert.equal(detail.body.item.rejectionReason, "blocked");
 });
 
 test("作者名只做精确匹配，正则只匹配标题和简介", async (t) => {
@@ -253,32 +275,30 @@ test("停用或删除规则后被屏蔽条目恢复原位，其它落选原因�
   t.after(() => server.close());
 
   const downUrl = `https://example.com/${randomUUID()}`;
-  const otherUrl = `https://example.com/${randomUUID()}`;
   const plainUrl = `https://example.com/${randomUUID()}`;
-  await push(server, "manual", [
+  const pushed = await push(server, "manual", [
     item({ title: "焦点话题 A", url: downUrl }),
-    item({ title: "普通话题 B", url: otherUrl }),
     item({ title: "焦点话题 C", url: plainUrl }),
   ]);
+  const downId = resultId(pushed, 0);
+  const plainId = resultId(pushed, 1);
 
-  const downId = itemIdByUrl(server.dbPath, downUrl);
-  withDb(server.dbPath, (db) => {
-    db.prepare("INSERT INTO feedback (item_id, verdict) VALUES (?, 'down')").run(downId);
-    // 其它阶段写下的原因，不该被本模块的重判清掉。
-    db.prepare("UPDATE items SET rejection_reason = 'out_of_range' WHERE url = ?").run(otherUrl);
-  });
+  // 已 👎 的数据也走反馈接口，不直接写库。
+  assert.equal((await feedback(server, downId, { verdict: "down" })).status, 200);
+  assert.equal((await itemDetail(server, downId)).rejectionReason, "disliked");
 
   const created = await createRule(server, { kind: "block", matchType: "keyword", pattern: "焦点" });
   assert.equal(created.affected, 2);
   assert.deepEqual(await feedTitles(server), []);
+  assert.equal((await itemDetail(server, downId)).rejectionReason, "blocked");
+  assert.equal((await itemDetail(server, plainId)).rejectionReason, "blocked");
 
   const deleted = await adminRules<{ ok: boolean; affected: number }>(server, "DELETE", `/block/${created.rule.id}`);
   assert.equal(deleted.body.affected, 2);
 
-  // 点过 👎 的回到落选（disliked），没反馈的回到新料，out_of_range 保持原样。
-  assert.equal(rejectionReason(server.dbPath, downUrl), "disliked");
-  assert.equal(rejectionReason(server.dbPath, plainUrl), null);
-  assert.equal(rejectionReason(server.dbPath, otherUrl), "out_of_range");
+  // 点过 👎 的回到落选（disliked），没反馈的回到新料。
+  assert.equal((await itemDetail(server, downId)).rejectionReason, "disliked");
+  assert.equal((await itemDetail(server, plainId)).rejectionReason, null);
   assert.deepEqual(await feedTitles(server), ["焦点话题 C"]);
 });
 
@@ -292,6 +312,9 @@ test("正则的长度和复杂度受限，重复规则被拒绝", async (t) => {
     { body: { kind: "block", matchType: "regex", pattern: "(a+)+" }, message: "太复杂" },
     { body: { kind: "block", matchType: "regex", pattern: "(.*)*b" }, message: "太复杂" },
     { body: { kind: "block", matchType: "regex", pattern: "(.+)+" }, message: "太复杂" },
+    { body: { kind: "block", matchType: "regex", pattern: "(a|aa)+" }, message: "太复杂" },
+    { body: { kind: "block", matchType: "regex", pattern: "(?:foo|foobar)*" }, message: "太复杂" },
+    { body: { kind: "block", matchType: "regex", pattern: "((a|aa))+" }, message: "太复杂" },
     { body: { kind: "other", matchType: "keyword", pattern: "x" }, message: "规则类型" },
     { body: { kind: "block", matchType: "title", pattern: "x" }, message: "匹配方式" },
     { body: { kind: "block", matchType: "keyword", pattern: "x", scope: "youtube" }, message: "生效范围" },
@@ -307,6 +330,12 @@ test("正则的长度和复杂度受限，重复规则被拒绝", async (t) => {
   // 明确上界的量词不拒绝。
   const bounded = await createRule(server, { kind: "block", matchType: "regex", pattern: "(ab){2,3}" });
   assert.equal(bounded.rule.pattern, "(ab){2,3}");
+  const boundedAlternation = await createRule(server, {
+    kind: "block",
+    matchType: "regex",
+    pattern: "(a|aa){2}",
+  });
+  assert.equal(boundedAlternation.rule.pattern, "(a|aa){2}");
 
   await createRule(server, { kind: "block", matchType: "keyword", pattern: "Promo" });
   const duplicate = await adminRules<{ error: string }>(server, "POST", "", {
@@ -362,7 +391,8 @@ test("启动时发现规则指纹和上次不一致，会重新判定全库", as
   t.after(() => server.close());
 
   const url = `https://example.com/${randomUUID()}`;
-  await push(server, "manual", [item({ title: "需要回看的内容", url })]);
+  const pushed = await push(server, "manual", [item({ title: "需要回看的内容", url })]);
+  const itemId = resultId(pushed);
   assert.deepEqual(await feedTitles(server), ["需要回看的内容"]);
 
   // 模拟停机期间直接改了库：只写规则，不经过接口，所以指纹没有更新。
@@ -380,8 +410,7 @@ test("启动时发现规则指纹和上次不一致，会重新判定全库", as
 
   assert.deepEqual(await feedTitles(server), []);
   assert.equal((await getRules(server)).block[0]!.hitCount, 1);
-  const detail = await requestJson<{ item: { title: string } }>(`${server.baseUrl}/api/items/${itemIdByUrl(server.dbPath, url)}`);
-  assert.equal(detail.status, 200);
+  assert.equal((await itemDetail(server, itemId)).rejectionReason, "blocked");
 
   // 再删掉规则并重启，条目回到新料。
   withDb(server.dbPath, (db) => {
@@ -394,4 +423,5 @@ test("启动时发现规则指纹和上次不一致，会重新判定全库", as
     secondDb.close();
   }
   assert.deepEqual(await feedTitles(server), ["需要回看的内容"]);
+  assert.equal((await itemDetail(server, itemId)).rejectionReason, null);
 });

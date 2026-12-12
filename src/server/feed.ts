@@ -10,6 +10,8 @@ export interface FeedTag {
   name: string;
   topicId: number;
   topicName: string;
+  /** 这条关联是经哪个关键词找到的；同一条目在其它标签下为 null。 */
+  keywordId: number | null;
 }
 
 /** 新料列表的一条：详情页在它之上再加正文、字幕和反馈。 */
@@ -43,6 +45,8 @@ export interface FeedItemDetail extends FeedItem {
   content: string | null;
   transcript: string | null;
   feedback: FeedFeedback | null;
+  /** blocked / disliked / out_of_range / below_threshold；未淘汰为 null。 */
+  rejectionReason: string | null;
 }
 
 export interface FeedTopic {
@@ -70,6 +74,7 @@ interface FeedRow {
   content: string | null;
   transcript: string | null;
   engagement: string | null;
+  rejection_reason: string | null;
 }
 
 interface FeedbackRow {
@@ -85,7 +90,7 @@ interface LikedRow extends FeedRow {
 }
 
 const ITEM_COLUMNS = `i.id, i.source, i.collection_method, i.search_term, i.collection_conditions,
-  i.url, i.title, i.author, i.published_at, i.summary, i.content, i.transcript, i.engagement`;
+  i.url, i.title, i.author, i.published_at, i.summary, i.content, i.transcript, i.engagement, i.rejection_reason`;
 
 /**
  * 新料只取「没有被任何筛选步骤淘汰、也还没有反馈」的条目。
@@ -174,6 +179,7 @@ export function readItemDetail(db: DatabaseSync, id: number): FeedItemDetail | n
     feedback: feedback
       ? { verdict: feedback.verdict, reason: feedback.reason, createdAt: feedback.created_at }
       : null,
+    rejectionReason: row.rejection_reason,
   };
 }
 
@@ -218,7 +224,7 @@ function readTagsForItems(db: DatabaseSync, itemIds: readonly number[]): Map<num
   const placeholders = itemIds.map(() => "?").join(", ");
   const rows = db
     .prepare(
-      `SELECT it.item_id, t.id, t.name, t.topic_id, tp.name AS topic_name
+      `SELECT it.item_id, t.id, t.name, t.topic_id, tp.name AS topic_name, it.keyword_id
        FROM item_tags it
        JOIN tags t ON t.id = it.tag_id
        JOIN topics tp ON tp.id = t.topic_id
@@ -231,11 +237,18 @@ function readTagsForItems(db: DatabaseSync, itemIds: readonly number[]): Map<num
     name: string;
     topic_id: number;
     topic_name: string;
+    keyword_id: number | null;
   }[];
 
   for (const row of rows) {
     const list = result.get(row.item_id) ?? [];
-    list.push({ id: row.id, name: row.name, topicId: row.topic_id, topicName: row.topic_name });
+    list.push({
+      id: row.id,
+      name: row.name,
+      topicId: row.topic_id,
+      topicName: row.topic_name,
+      keywordId: row.keyword_id,
+    });
     result.set(row.item_id, list);
   }
   return result;

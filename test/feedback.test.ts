@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
@@ -12,12 +11,27 @@ interface JsonResult<T> {
   body: T;
 }
 
+interface IngestResult {
+  id: number | null;
+  url: string | null;
+  outcome: "inserted" | "updated" | "unchanged" | "invalid";
+}
+
+interface IngestResponse {
+  received: number;
+  inserted: number;
+  updated: number;
+  unchanged: number;
+  invalid: number;
+  results: IngestResult[];
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<JsonResult<T>> {
   const response = await fetch(url, init);
   return { status: response.status, body: (await response.json()) as T };
 }
 
-async function push(server: TestServer, source: string, items: Record<string, unknown>[]): Promise<JsonResult<Record<string, unknown>>> {
+async function push(server: TestServer, source: string, items: Record<string, unknown>[]): Promise<JsonResult<IngestResponse>> {
   return requestJson(`${server.baseUrl}/api/ingest`, {
     method: "POST",
     headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
@@ -50,6 +64,7 @@ interface FeedTagPayload {
   name: string;
   topicId: number;
   topicName: string;
+  keywordId: number | null;
 }
 
 interface FeedItemPayload {
@@ -93,7 +108,12 @@ interface ItemDetailPayload {
     content: string | null;
     transcript: string | null;
     feedback: { verdict: "up" | "down"; reason: string | null; createdAt: string } | null;
+    rejectionReason: string | null;
   };
+}
+
+interface RuleResponse {
+  rule: { id: number };
 }
 
 function item(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -108,6 +128,12 @@ async function itemByTitle(server: TestServer, title: string): Promise<FeedItemP
   return found;
 }
 
+async function itemDetail(server: TestServer, itemId: number): Promise<ItemDetailPayload["item"]> {
+  const detail = await requestJson<ItemDetailPayload>(`${server.baseUrl}/api/items/${itemId}`);
+  assert.equal(detail.status, 200);
+  return detail.body.item;
+}
+
 async function feedback(
   server: TestServer,
   itemId: number,
@@ -120,27 +146,23 @@ async function feedback(
   });
 }
 
-/** 落选原因目前没有读取接口，直接读同一份库文件核对持久化结果。 */
-function readRejectionReason(dbPath: string, itemId: number): string | null {
-  const db = new DatabaseSync(dbPath);
-  try {
-    const row = db.prepare("SELECT rejection_reason FROM items WHERE id = ?").get(itemId) as
-      | { rejection_reason: string | null }
-      | undefined;
-    return row?.rejection_reason ?? null;
-  } finally {
-    db.close();
-  }
+async function createBlockRule(server: TestServer, pattern: string): Promise<number> {
+  const response = await requestJson<RuleResponse>(`${server.baseUrl}/api/admin/rules`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "block", matchType: "keyword", pattern }),
+  });
+  assert.equal(response.status, 201, JSON.stringify(response.body));
+  return response.body.rule.id;
 }
 
-/** 模拟屏蔽规则模块重判后写入的淘汰原因；规则模块还没有读取接口。 */
-function setRejectionReason(dbPath: string, itemId: number, reason: string | null): void {
-  const db = new DatabaseSync(dbPath);
-  try {
-    db.prepare("UPDATE items SET rejection_reason = ? WHERE id = ?").run(reason, itemId);
-  } finally {
-    db.close();
-  }
+async function setRuleEnabled(server: TestServer, ruleId: number, enabled: boolean): Promise<void> {
+  const response = await requestJson<RuleResponse>(`${server.baseUrl}/api/admin/rules/block/${ruleId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
 }
 
 test("👍 后条目离开新料、进入值得读，详情能读到反馈", async (t) => {
@@ -179,10 +201,10 @@ test("👍 后条目离开新料、进入值得读，详情能读到反馈", asy
     createdAt: response.body.feedback.createdAt,
   });
 
-  const detail = await requestJson<ItemDetailPayload>(`${server.baseUrl}/api/items/${itemId}`);
-  assert.equal(detail.status, 200);
-  assert.equal(detail.body.item.feedback?.verdict, "up");
-  assert.equal(detail.body.item.feedback?.reason, null);
+  const detail = await itemDetail(server, itemId);
+  assert.equal(detail.feedback?.verdict, "up");
+  assert.equal(detail.feedback?.reason, null);
+  assert.equal(detail.rejectionReason, null);
 });
 
 test("👎 带原因后条目离开新料，记为点过 👎；重新 👍 时清掉这个原因", async (t) => {
@@ -207,21 +229,21 @@ test("👎 带原因后条目离开新料，记为点过 👎；重新 👍 时�
   assert.equal(downWithoutReason.status, 200);
   assert.equal(downWithoutReason.body.feedback.reason, null);
 
-  assert.equal(readRejectionReason(server.dbPath, withReason.id), "disliked");
-  assert.equal(readRejectionReason(server.dbPath, withoutReason.id), "disliked");
+  assert.equal((await itemDetail(server, withReason.id)).rejectionReason, "disliked");
+  assert.equal((await itemDetail(server, withoutReason.id)).rejectionReason, "disliked");
 
   const fresh = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`);
   assert.deepEqual(fresh.body.items, []);
   const liked = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
   assert.deepEqual(liked.body.items, []);
 
-  const detail = await requestJson<ItemDetailPayload>(`${server.baseUrl}/api/items/${withReason.id}`);
-  assert.equal(detail.body.item.feedback?.verdict, "down");
-  assert.equal(detail.body.item.feedback?.reason, "太营销了");
+  const detail = await itemDetail(server, withReason.id);
+  assert.equal(detail.feedback?.verdict, "down");
+  assert.equal(detail.feedback?.reason, "太营销了");
 
   const upAgain = await feedback(server, withReason.id, { verdict: "up" });
   assert.equal(upAgain.status, 200);
-  assert.equal(readRejectionReason(server.dbPath, withReason.id), null);
+  assert.equal((await itemDetail(server, withReason.id)).rejectionReason, null);
 
   const likedAfterUp = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
   assert.deepEqual(
@@ -252,9 +274,9 @@ test("同一条反馈只划分一次，更新反馈不改变开发集/留出集�
   assert.equal(third.body.feedback.split, first.body.feedback.split);
   assert.equal(third.body.feedback.createdAt, first.body.feedback.createdAt);
 
-  const detail = await requestJson<ItemDetailPayload>(`${server.baseUrl}/api/items/${itemId}`);
-  assert.equal(detail.body.item.feedback?.verdict, "up");
-  assert.equal(detail.body.item.feedback?.reason, "还是有用");
+  const detail = await itemDetail(server, itemId);
+  assert.equal(detail.feedback?.verdict, "up");
+  assert.equal(detail.feedback?.reason, "还是有用");
 });
 
 test("反馈原因的空白、长度和非法输入", async (t) => {
@@ -375,7 +397,7 @@ test("值得读按发布时间倒序、未知时间最后，并沿用主题和�
   assert.ok(badView.body.error);
 });
 
-test("已淘汰的条目即使点过 👍 也不出现在值得读", async (t) => {
+test("已淘汰的条目即使点过 👍 也不出现在值得读，停用规则后按反馈恢复", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
@@ -393,18 +415,84 @@ test("已淘汰的条目即使点过 👍 也不出现在值得读", async (t) =
     ["先点赞再被屏蔽"],
   );
 
-  // 屏蔽重判后条目应同时离开新料和值得读；这里直接写库模拟规则模块的结果。
-  setRejectionReason(server.dbPath, itemId, "blocked");
+  // 通过规则接口造屏蔽，让条目离开新料和值得读。
+  const ruleId = await createBlockRule(server, "先点赞再被屏蔽");
+  assert.equal((await itemDetail(server, itemId)).rejectionReason, "blocked");
   const blocked = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
   assert.deepEqual(blocked.body.items, []);
 
   // 规则停用后重判把原因清回 NULL，点过的 👍 仍在，条目回到值得读。
-  setRejectionReason(server.dbPath, itemId, null);
+  await setRuleEnabled(server, ruleId, false);
+  assert.equal((await itemDetail(server, itemId)).rejectionReason, null);
   const restored = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
   assert.deepEqual(
     restored.body.items.map((entry) => entry.title),
     ["先点赞再被屏蔽"],
   );
+});
+
+test("屏蔽命中的条目点 👍 或 👎 都不会进入新料和值得读，停用规则后按反馈恢复", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const pushed = await push(server, "bilibili", [
+    item({ title: "屏蔽后点赞", url: "https://example.com/blocked-up" }),
+    item({ title: "屏蔽后点踩", url: "https://example.com/blocked-down" }),
+  ]);
+  assert.equal(pushed.status, 200);
+  const upId = (await itemByTitle(server, "屏蔽后点赞")).id;
+  const downId = (await itemByTitle(server, "屏蔽后点踩")).id;
+
+  const ruleId = await createBlockRule(server, "屏蔽后");
+  assert.equal((await itemDetail(server, upId)).rejectionReason, "blocked");
+  assert.equal((await itemDetail(server, downId)).rejectionReason, "blocked");
+
+  assert.equal((await feedback(server, upId, { verdict: "up" })).status, 200);
+  assert.equal((await feedback(server, downId, { verdict: "down", reason: "不想看" })).status, 200);
+
+  // 反馈不能覆盖屏蔽结论：两边都不回信息流。
+  assert.equal((await itemDetail(server, upId)).rejectionReason, "blocked");
+  assert.equal((await itemDetail(server, downId)).rejectionReason, "blocked");
+  assert.deepEqual((await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`)).body.items, []);
+  assert.deepEqual((await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`)).body.items, []);
+
+  // 停用规则后，👍 的条目回到值得读，👎 的条目保持 disliked。
+  await setRuleEnabled(server, ruleId, false);
+  const restoredLiked = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
+  assert.deepEqual(
+    restoredLiked.body.items.map((entry) => entry.title),
+    ["屏蔽后点赞"],
+  );
+  assert.equal((await itemDetail(server, upId)).rejectionReason, null);
+  assert.equal((await itemDetail(server, downId)).rejectionReason, "disliked");
+});
+
+test("先点 👎 再收到内容变化，反馈和 disliked 都保留", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const url = "https://example.com/down-then-updated";
+  const first = await push(server, "bilibili", [item({ title: "旧标题", url })]);
+  assert.equal(first.status, 200);
+  const itemId = first.body.results[0]!.id;
+  assert.equal(typeof itemId, "number");
+
+  const down = await feedback(server, itemId!, { verdict: "down", reason: "别再推" });
+  assert.equal(down.status, 200);
+  assert.equal((await itemDetail(server, itemId!)).rejectionReason, "disliked");
+
+  const updated = await push(server, "bilibili", [item({ title: "新标题", url })]);
+  assert.equal(updated.status, 200);
+  assert.equal(updated.body.updated, 1);
+  assert.equal(updated.body.results[0]!.id, itemId);
+
+  const detail = await itemDetail(server, itemId!);
+  assert.equal(detail.title, "新标题");
+  assert.equal(detail.feedback?.verdict, "down");
+  assert.equal(detail.feedback?.reason, "别再推");
+  assert.equal(detail.rejectionReason, "disliked");
+  assert.deepEqual((await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`)).body.items, []);
+  assert.deepEqual((await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`)).body.items, []);
 });
 
 test("留出集满 100 条后，新的反馈都归开发集", async (t) => {

@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Context, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { badRequest, readJsonBody } from "./http.ts";
 import { createItemEvaluator } from "./rules.ts";
 import { normalizeUrl } from "./url.ts";
 
@@ -60,6 +61,13 @@ interface IngestCounts {
   invalid: number;
 }
 
+/** 每条请求条目对应一个结果，按请求顺序返回；invalid 的条目没有 id。 */
+interface IngestResult {
+  id: number | null;
+  url: string | null;
+  outcome: "inserted" | "updated" | "unchanged" | "invalid";
+}
+
 /** 内容哈希只覆盖会改变判断依据的四个字段；采集条件和互动数据变化不触发重算。 */
 export function contentHash(item: Pick<ItemInput, "title" | "summary" | "content" | "transcript">): string {
   const payload = [item.title, item.summary ?? null, item.content ?? null, item.transcript ?? null];
@@ -81,18 +89,6 @@ function externalIdText(value: string | number | null | undefined): string | nul
   if (value === null || value === undefined) return null;
   const text = String(value).trim();
   return text ? text : null;
-}
-
-function invalidRequest(c: Context, message: string, extra: Record<string, unknown> = {}) {
-  return c.json({ error: "invalid_request", message, ...extra }, 400);
-}
-
-async function readJsonBody(c: Context): Promise<{ ok: true; value: unknown } | { ok: false }> {
-  try {
-    return { ok: true, value: await c.req.json() };
-  } catch {
-    return { ok: false };
-  }
 }
 
 function rowsWithIds(db: DatabaseSync, table: "tags" | "keywords", ids: readonly number[]): { id: number; tag_id?: number }[] {
@@ -122,7 +118,9 @@ export function createIngestHandler(db: DatabaseSync) {
     UPDATE items SET
       source = ?, collection_method = ?, search_term = ?, collection_conditions = ?, url = ?, external_id = ?,
       title = ?, author = ?, published_at = ?, summary = ?, content = ?, transcript = ?, engagement = ?,
-      content_hash = ?, model_status = 'pending', rejection_reason = NULL, last_seen_at = ?
+      -- 内容变了只重置模型状态；不主动清落选原因，后续规则重判会保留 disliked
+      -- 等其它阶段的原因，也能在不再命中时正确恢复。
+      content_hash = ?, model_status = 'pending', last_seen_at = ?
     WHERE id = ?
   `);
   const touchItem = db.prepare("UPDATE items SET last_seen_at = ? WHERE id = ?");
@@ -138,11 +136,11 @@ export function createIngestHandler(db: DatabaseSync) {
   return async (c: Context) => {
     const startedAt = new Date().toISOString();
     const rawBody = await readJsonBody(c);
-    if (!rawBody.ok) return invalidRequest(c, "请求体必须是 JSON");
+    if (!rawBody.ok) return badRequest(c, "请求体必须是 JSON");
 
     const parsed = ingestSchema.safeParse(rawBody.value);
     if (!parsed.success) {
-      return invalidRequest(c, "source 或 items 不合法", {
+      return badRequest(c, "source 或 items 不合法", {
         issues: parsed.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })),
       });
     }
@@ -152,9 +150,11 @@ export function createIngestHandler(db: DatabaseSync) {
     }
 
     // 单条结构错误只记无效，不让整批失败；缺标题、网址或网址解析失败同理。
-    const validItems: { item: ItemInput; url: string }[] = [];
+    // results 先按请求顺序铺满 invalid，处理成功后再按原下标回填，保证响应顺序稳定。
+    const results: IngestResult[] = items.map(() => ({ id: null, url: null, outcome: "invalid" }));
+    const validItems: { item: ItemInput; url: string; index: number }[] = [];
     let invalid = 0;
-    for (const rawItem of items) {
+    for (const [index, rawItem] of items.entries()) {
       const item = itemSchema.safeParse(rawItem);
       if (!item.success) {
         invalid += 1;
@@ -165,7 +165,7 @@ export function createIngestHandler(db: DatabaseSync) {
         invalid += 1;
         continue;
       }
-      validItems.push({ item: item.data, url });
+      validItems.push({ item: item.data, url, index });
     }
 
     // 标签和关键词是外键，先整批校验再写入，任何缺失都整批拒绝，避免部分入库。
@@ -191,7 +191,7 @@ export function createIngestHandler(db: DatabaseSync) {
 
     db.exec("BEGIN IMMEDIATE");
     try {
-      for (const { item, url } of validItems) {
+      for (const { item, url, index } of validItems) {
         const hash = contentHash(item);
         const externalId = externalIdText(item.externalId);
         const existing = findItem.get(url) as StoredItem | undefined;
@@ -201,6 +201,7 @@ export function createIngestHandler(db: DatabaseSync) {
           const conflict = findExternalId.get(source, externalId) as { id: number } | undefined;
           if (conflict && conflict.id !== existing?.id) {
             counts.invalid += 1;
+            results[index] = { id: null, url, outcome: "invalid" };
             continue;
           }
         }
@@ -236,6 +237,7 @@ export function createIngestHandler(db: DatabaseSync) {
           );
           itemId = Number(result.lastInsertRowid);
           counts.inserted += 1;
+          results[index] = { id: itemId, url, outcome: "inserted" };
           // 被屏蔽的条目照常入库，判定结果写进 block_hits 和 rejection_reason。
           evaluateItem(itemId);
         } else if (existing.content_hash === hash) {
@@ -243,6 +245,7 @@ export function createIngestHandler(db: DatabaseSync) {
           touchItem.run(now, existing.id);
           itemId = existing.id;
           counts.unchanged += 1;
+          results[index] = { id: itemId, url, outcome: "unchanged" };
         } else {
           updateItem.run(
             source,
@@ -264,7 +267,8 @@ export function createIngestHandler(db: DatabaseSync) {
           );
           itemId = existing.id;
           counts.updated += 1;
-          // 内容变了会清空模型状态和原因，所以按当前规则重新判定一次。
+          results[index] = { id: itemId, url, outcome: "updated" };
+          // 内容变了模型状态会重置，落选原因交给规则按新内容重判。
           evaluateItem(itemId);
         }
 
@@ -272,7 +276,11 @@ export function createIngestHandler(db: DatabaseSync) {
         const effectiveTagIds = new Set(item.tagIds);
         const keywordTag = item.keywordId == null ? undefined : keywordTags.get(item.keywordId);
         if (keywordTag !== undefined) effectiveTagIds.add(keywordTag);
-        for (const tagId of effectiveTagIds) upsertItemTag.run(itemId, tagId, item.keywordId ?? null);
+        // 关键词只属于一个标签：只有它自己的标签记录来源，其它标签的来源留空，
+        // 否则多标签条目会把同一关键词错记到别的标签上。
+        for (const tagId of effectiveTagIds) {
+          upsertItemTag.run(itemId, tagId, tagId === keywordTag ? item.keywordId! : null);
+        }
       }
 
       // inserted_count 只记新建条目；更新没有重新“入库”，但仍写运行记录。
@@ -284,7 +292,7 @@ export function createIngestHandler(db: DatabaseSync) {
       throw error;
     }
 
-    return c.json({ ok: true, source, ...counts, runId });
+    return c.json({ ok: true, source, ...counts, runId, results });
   };
 }
 
@@ -296,11 +304,11 @@ export function createIngestFailureHandler(db: DatabaseSync) {
 
   return async (c: Context) => {
     const rawBody = await readJsonBody(c);
-    if (!rawBody.ok) return invalidRequest(c, "请求体必须是 JSON");
+    if (!rawBody.ok) return badRequest(c, "请求体必须是 JSON");
 
     const parsed = failureSchema.safeParse(rawBody.value);
     if (!parsed.success) {
-      return invalidRequest(c, "source 或 error 不合法", {
+      return badRequest(c, "source 或 error 不合法", {
         issues: parsed.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })),
       });
     }
