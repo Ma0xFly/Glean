@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
-import type { LoaderFunctionArgs, MetaFunction } from "react-router";
-import { data, isRouteErrorResponse, Link, useLoaderData, useRouteError } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
+import { data, Form, isRouteErrorResponse, Link, redirect, useLoaderData, useRouteError } from "react-router";
 import { getDatabase } from "../../src/server/database.ts";
 import { readItemDetail } from "../../src/server/feed.ts";
+import { FEEDBACK_REASON_MAX_LENGTH, parseFeedbackInput, saveFeedback } from "../../src/server/feedback.ts";
 import { ThemeSwitch } from "../components/shell/ThemeSwitch";
 import { buttonClass } from "../components/ui/Controls";
 import { Wordmark } from "../components/Wordmark";
@@ -17,6 +18,23 @@ export async function loader({ params }: LoaderFunctionArgs) {
   const item = readItemDetail(getDatabase(), id);
   if (!item) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
   return { item };
+}
+
+/** 详情页的反馈提交：写入后回到本条详情，看到最新的反馈状态。 */
+export async function action({ params, request }: ActionFunctionArgs) {
+  const id = Number(params.id);
+  if (!Number.isInteger(id) || id <= 0) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
+
+  const form = await request.formData();
+  const parsed = parseFeedbackInput({
+    verdict: form.get("verdict") ?? undefined,
+    reason: form.get("reason") ?? undefined,
+  });
+  if (!parsed.ok) throw data({ error: "invalid_request", message: parsed.message }, { status: 400 });
+
+  const result = saveFeedback(getDatabase(), id, parsed.value.verdict, parsed.value.reason);
+  if (!result.ok) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
+  return redirect(`/items/${id}`);
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -145,16 +163,54 @@ export default function Item() {
             <LongText text={item.transcript} label="字幕" />
           </Section>
 
-          {item.feedback ? (
-            <Section title="你的反馈">
-              <p>
-                <span className={item.feedback.verdict === "up" ? "text-ok" : "text-hot"}>
-                  {item.feedback.verdict === "up" ? "👍 有用" : "👎 没用"}
-                </span>
-                {item.feedback.reason ? <span className="text-ink-3">：{item.feedback.reason}</span> : null}
-              </p>
-            </Section>
-          ) : null}
+          <Section title="你的反馈">
+            <p>
+              {item.feedback ? (
+                <>
+                  <span className={item.feedback.verdict === "up" ? "text-ok" : "text-hot"}>
+                    {item.feedback.verdict === "up" ? "👍 有用" : "👎 没用"}
+                  </span>
+                  <span className="text-ink-3">
+                    {item.feedback.reason ? `：${item.feedback.reason}` : "（没写原因）"}
+                  </span>
+                </>
+              ) : (
+                <span className="text-ink-4">还没有反馈。点 👍 进入「值得读」，点 👎 归入落选列表。</span>
+              )}
+            </p>
+            {/* 两个按钮共用一句可选原因；禁用 JS 时表单直接 POST 到当前路由，由 action 重定向回来。 */}
+            <Form method="post" className="mt-3 flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                name="reason"
+                maxLength={FEEDBACK_REASON_MAX_LENGTH}
+                defaultValue={item.feedback?.reason ?? ""}
+                placeholder="可选：一句原因"
+                aria-label="反馈原因"
+                className="h-9 min-w-[160px] flex-1 rounded-control bg-surface px-3 text-[13px] text-ink ring-1 ring-line-strong outline-none transition-shadow placeholder:text-ink-4 focus:ring-2 focus:ring-accent"
+              />
+              <span className="flex shrink-0 items-center gap-2">
+                <button
+                  type="submit"
+                  name="verdict"
+                  value="up"
+                  aria-pressed={item.feedback?.verdict === "up"}
+                  className={buttonClass(item.feedback?.verdict === "up" ? "primary" : "secondary")}
+                >
+                  👍 有用
+                </button>
+                <button
+                  type="submit"
+                  name="verdict"
+                  value="down"
+                  aria-pressed={item.feedback?.verdict === "down"}
+                  className={buttonClass(item.feedback?.verdict === "down" ? "primary" : "secondary")}
+                >
+                  👎 没用
+                </button>
+              </span>
+            </Form>
+          </Section>
         </article>
       </main>
     </div>

@@ -1,7 +1,8 @@
-import type { LoaderFunctionArgs, MetaFunction } from "react-router";
-import { Link, useLoaderData } from "react-router";
+import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
+import { data, Form, Link, redirect, useLoaderData } from "react-router";
 import { getDatabase } from "../../src/server/database.ts";
 import { readFeed, readFeedTopics } from "../../src/server/feed.ts";
+import { FEEDBACK_REASON_MAX_LENGTH, parseFeedbackInput, saveFeedback } from "../../src/server/feedback.ts";
 import { ThemeSwitch } from "../components/shell/ThemeSwitch";
 import { buttonClass } from "../components/ui/Controls";
 import { Kicker } from "../components/ui/Kicker";
@@ -33,6 +34,35 @@ export async function loader({ request }: LoaderFunctionArgs) {
   };
 }
 
+/**
+ * 新料页的反馈提交。表单默认提交到当前地址（含筛选参数），所以这里按请求地址重定向，
+ * 提交后仍停在原来的主题/标签筛选上；业务规则统一交给 saveFeedback，接口和页面只写一份。
+ */
+export async function action({ request }: ActionFunctionArgs) {
+  const form = await request.formData();
+  const itemId = Number(form.get("itemId"));
+  const parsed = parseFeedbackInput({
+    verdict: form.get("verdict") ?? undefined,
+    reason: form.get("reason") ?? undefined,
+  });
+  if (!Number.isInteger(itemId) || itemId <= 0 || !parsed.ok) {
+    throw data(
+      { error: "invalid_request", message: parsed.ok ? "itemId 不合法" : parsed.message },
+      { status: 400 },
+    );
+  }
+
+  const result = saveFeedback(getDatabase(), itemId, parsed.value.verdict, parsed.value.reason);
+  if (!result.ok) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
+
+  // React Router 给 index 路由的表单地址会附加 ?index；去掉它但保留筛选参数，
+  // 这样提交后地址栏和原来一致，不会越积越多。
+  const params = new URLSearchParams(new URL(request.url).searchParams);
+  params.delete("index");
+  const search = params.toString();
+  return redirect(search ? `/?${search}` : "/");
+}
+
 function feedHref(topicId: number | null, tagId: number | null): string {
   const params = new URLSearchParams();
   if (topicId !== null) params.set("topicId", String(topicId));
@@ -42,6 +72,34 @@ function feedHref(topicId: number | null, tagId: number | null): string {
 }
 
 const ACTIVE_CHIP = "border-accent bg-accent text-accent-contrast hover:text-accent-contrast";
+
+/**
+ * 两个提交按钮共用一句可选原因；浏览器禁用 JS 时也会把表单 POST 到当前路由，
+ * 由上面的 action 处理并重定向回来。
+ */
+function FeedbackForm({ itemId }: { itemId: number }) {
+  return (
+    <Form method="post" className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
+      <input type="hidden" name="itemId" value={itemId} />
+      <input
+        type="text"
+        name="reason"
+        maxLength={FEEDBACK_REASON_MAX_LENGTH}
+        placeholder="可选：一句原因"
+        aria-label="反馈原因"
+        className="h-9 min-w-[140px] flex-1 rounded-full bg-surface px-3 text-[12.5px] text-ink ring-1 ring-line-strong outline-none transition-shadow placeholder:text-ink-4 focus:ring-2 focus:ring-accent"
+      />
+      <span className="flex shrink-0 items-center gap-2">
+        <button type="submit" name="verdict" value="up" className={buttonClass("secondary")} title="离开新料，进入值得读">
+          👍 有用
+        </button>
+        <button type="submit" name="verdict" value="down" className={buttonClass("secondary")} title="离开新料，归入落选列表">
+          👎 没用
+        </button>
+      </span>
+    </Form>
+  );
+}
 
 export default function Home() {
   const { items, topics, topicId, tagId } = useLoaderData<typeof loader>();
@@ -151,25 +209,28 @@ export default function Home() {
             <ul className="mt-4 flex flex-col gap-3">
               {items.map((item) => (
                 <li key={item.id}>
-                  <Link to={`/items/${item.id}`} className="card card-hover block px-4 py-4 sm:px-5">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[12px] text-ink-4">
-                      <span className="chip">{sourceLabel(item.source)}</span>
-                      <span>{item.author ?? "作者未知"}</span>
-                      <span className="num">
-                        {formatBeijingTime(item.publishedAt) ?? "时间未知"}
-                      </span>
-                    </div>
-                    <h3 className="mt-2.5 text-[16px] font-semibold leading-snug tracking-tight text-ink">
-                      {item.title}
-                    </h3>
-                    {item.summary ? (
-                      <p className="mt-1.5 line-clamp-3 text-[13.5px] leading-relaxed text-ink-3">{item.summary}</p>
-                    ) : null}
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                      <ItemTags tags={item.tags} />
-                      <Engagement data={item.engagement} />
-                    </div>
-                  </Link>
+                  <div className="card card-hover px-4 py-4 sm:px-5">
+                    <Link to={`/items/${item.id}`} className="block">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[12px] text-ink-4">
+                        <span className="chip">{sourceLabel(item.source)}</span>
+                        <span>{item.author ?? "作者未知"}</span>
+                        <span className="num">
+                          {formatBeijingTime(item.publishedAt) ?? "时间未知"}
+                        </span>
+                      </div>
+                      <h3 className="mt-2.5 text-[16px] font-semibold leading-snug tracking-tight text-ink">
+                        {item.title}
+                      </h3>
+                      {item.summary ? (
+                        <p className="mt-1.5 line-clamp-3 text-[13.5px] leading-relaxed text-ink-3">{item.summary}</p>
+                      ) : null}
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                        <ItemTags tags={item.tags} />
+                        <Engagement data={item.engagement} />
+                      </div>
+                    </Link>
+                    <FeedbackForm itemId={item.id} />
+                  </div>
                 </li>
               ))}
             </ul>

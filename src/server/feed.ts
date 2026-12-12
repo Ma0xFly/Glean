@@ -34,6 +34,11 @@ export interface FeedFeedback {
   createdAt: string;
 }
 
+/** 值得读的条目和反馈一起返回，列表页不必逐条再请求详情。 */
+export interface LikedFeedItem extends FeedItem {
+  feedback: FeedFeedback;
+}
+
 export interface FeedItemDetail extends FeedItem {
   content: string | null;
   transcript: string | null;
@@ -73,6 +78,12 @@ interface FeedbackRow {
   created_at: string;
 }
 
+interface LikedRow extends FeedRow {
+  feedback_verdict: "up";
+  feedback_reason: string | null;
+  feedback_created_at: string;
+}
+
 const ITEM_COLUMNS = `i.id, i.source, i.collection_method, i.search_term, i.collection_conditions,
   i.url, i.title, i.author, i.published_at, i.summary, i.content, i.transcript, i.engagement`;
 
@@ -83,17 +94,7 @@ const ITEM_COLUMNS = `i.id, i.source, i.collection_method, i.search_term, i.coll
 export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
   const clauses = ["i.rejection_reason IS NULL", "NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id)"];
   const params: number[] = [];
-  if (filter.topicId !== null) {
-    // 同一条目可能挂多个标签：用 EXISTS 判断归属，避免 JOIN 出重复行。
-    clauses.push(
-      "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.topic_id = ?)",
-    );
-    params.push(filter.topicId);
-  }
-  if (filter.tagId !== null) {
-    clauses.push("EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.tag_id = ?)");
-    params.push(filter.tagId);
-  }
+  pushFilterClauses(clauses, params, filter);
 
   const rows = db
     .prepare(
@@ -109,6 +110,51 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
     rows.map((row) => row.id),
   );
   return rows.map((row) => toFeedItem(row, tags.get(row.id) ?? []));
+}
+
+/**
+ * 值得读只取点过 👍 的条目；排序和新料一致，筛选参数也复用同一套条件。
+ * 反馈随条目一起返回，页面无需再逐条查详情。
+ */
+export function readLikedFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedItem[] {
+  const clauses = ["f.verdict = 'up'"];
+  const params: number[] = [];
+  pushFilterClauses(clauses, params, filter);
+
+  const rows = db
+    .prepare(
+      `SELECT ${ITEM_COLUMNS},
+         f.verdict AS feedback_verdict, f.reason AS feedback_reason, f.created_at AS feedback_created_at
+       FROM items i
+       JOIN feedback f ON f.item_id = i.id
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY (i.published_at IS NULL) ASC, i.published_at DESC, i.id DESC`,
+    )
+    .all(...params) as unknown as LikedRow[];
+
+  const tags = readTagsForItems(
+    db,
+    rows.map((row) => row.id),
+  );
+  return rows.map((row) => ({
+    ...toFeedItem(row, tags.get(row.id) ?? []),
+    feedback: { verdict: "up" as const, reason: row.feedback_reason, createdAt: row.feedback_created_at },
+  }));
+}
+
+/** 主题/标签筛选对新料和值得读含义相同；抽出来避免两个视图的条件渐渐分叉。 */
+function pushFilterClauses(clauses: string[], params: number[], filter: FeedFilter): void {
+  if (filter.topicId !== null) {
+    // 同一条目可能挂多个标签：用 EXISTS 判断归属，避免 JOIN 出重复行。
+    clauses.push(
+      "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.topic_id = ?)",
+    );
+    params.push(filter.topicId);
+  }
+  if (filter.tagId !== null) {
+    clauses.push("EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.tag_id = ?)");
+    params.push(filter.tagId);
+  }
 }
 
 /** 详情页按编号取任意状态下的条目；是否进入新料由列表查询负责。 */
@@ -234,13 +280,20 @@ function parseFilterId(value: string | undefined): { ok: true; value: number | n
 /** 登记信息流的读取接口；页面 loader 直接调用同一组 read 函数，不绕 HTTP。 */
 export function registerFeedRoutes(app: Hono, db: DatabaseSync): void {
   app.get("/api/feed", (c) => {
+    const requestedView = c.req.query("view");
+    const view = requestedView ?? "fresh";
+    if (view !== "fresh" && view !== "liked") {
+      return c.json({ error: "invalid_query", message: "view 只能是 fresh 或 liked" }, 400);
+    }
+
     const topicId = parseFilterId(c.req.query("topicId"));
     const tagId = parseFilterId(c.req.query("tagId"));
     if (!topicId.ok || !tagId.ok) {
       return c.json({ error: "invalid_query", message: "topicId 和 tagId 必须是正整数" }, 400);
     }
+    const filter = { topicId: topicId.value, tagId: tagId.value };
     return c.json({
-      items: readFeed(db, { topicId: topicId.value, tagId: tagId.value }),
+      items: view === "liked" ? readLikedFeed(db, filter) : readFeed(db, filter),
       topics: readFeedTopics(db),
     });
   });
