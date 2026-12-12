@@ -6,6 +6,9 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY tsconfig.json react-router.config.ts vite.config.ts ./
 COPY app ./app
+# app/routes 静态导入 src/server 的同一套业务函数，构建时同样需要源码；
+# 与 app 相邻拷贝，改路由或改服务端都会一起失效这一层。
+COPY src ./src
 RUN npm run build
 
 FROM node:24-alpine AS runtime
