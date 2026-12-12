@@ -29,7 +29,7 @@ export function Badge({
   return (
     <span
       title={title}
-      className={`inline-flex h-[18px] shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium leading-none ${TONES[tone]} ${className}`}
+      className={`inline-flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11px] font-medium leading-none ${TONES[tone]} ${className}`}
     >
       {dot && <span className="size-[5px] rounded-full bg-current" aria-hidden="true" />}
       {children}

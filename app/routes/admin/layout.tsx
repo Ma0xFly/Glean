@@ -1,4 +1,5 @@
-import { Link, NavLink, Outlet, useLocation } from "react-router";
+import { Link, NavLink, Outlet, useLocation, useNavigation } from "react-router";
+import { NavigationProgress } from "../../components/shell/SiteShell";
 import { ThemeSwitch } from "../../components/shell/ThemeSwitch";
 import { GleanMark } from "../../components/Wordmark";
 
@@ -44,9 +45,11 @@ function NavItem({ entry }: { entry: NavEntry }) {
 
 export default function AdminLayout() {
   const location = useLocation();
+  const navigation = useNavigation();
 
   return (
     <div className="flex min-h-dvh bg-bg">
+      <NavigationProgress active={navigation.state === "loading"} />
       <aside className="sticky top-0 hidden h-dvh w-[216px] shrink-0 flex-col border-r border-line bg-bg-sunk/50 px-3 py-4 lg:flex">
         <Link to="/" className="mb-5 flex items-center gap-2 px-2" title="回到首页">
           <GleanMark className="size-6 text-accent" />

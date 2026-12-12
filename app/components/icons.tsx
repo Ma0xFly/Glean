@@ -46,3 +46,61 @@ export function IconArrowRight(props: Props) {
     </Svg>
   );
 }
+
+export function IconChevronLeft(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M14.5 6.5 9 12l5.5 5.5" />
+    </Svg>
+  );
+}
+
+export function IconList(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M8 6.5h11M8 12h11M8 17.5h11" />
+      <path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" strokeWidth={2.4} />
+    </Svg>
+  );
+}
+
+export function IconPlus(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M12 5v14M5 12h14" />
+    </Svg>
+  );
+}
+
+export function IconMonitor(props: Props) {
+  return (
+    <Svg {...props}>
+      <rect x="3.5" y="4.5" width="17" height="12" rx="2" />
+      <path d="M9 20h6M12 16.5V20" />
+    </Svg>
+  );
+}
+
+export function IconFilter(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M4 6.5h16M7 12h10M10 17.5h4" />
+    </Svg>
+  );
+}
+
+export function IconClose(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="m6 6 12 12M18 6 6 18" />
+    </Svg>
+  );
+}
+
+export function IconCheck(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="m5 12.5 4.5 4.5L19 7" />
+    </Svg>
+  );
+}

@@ -52,9 +52,23 @@
   --radius-sheet: 16px;
 
   --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+
+  /* 参照 LumenBrief 的断点：961px 起是桌面侧栏，以下是手机外壳。 */
+  --breakpoint-sm: 641px;
+  --breakpoint-md: 768px;
+  --breakpoint-lg: 961px;
+  --breakpoint-xl: 1280px;
+  --breakpoint-2xl: 1536px;
 }
 
 :root {
+  /* 列表页随屏幕形状变宽，阅读页留出侧栏；236px 是桌面侧栏和主区内边距。 */
+  --page-max-wide: max(1120px, calc(270dvh - 236px));
+  --page-max-reading: max(1040px, calc(200dvh - 236px));
+  /* 手机顶栏高度和两侧安全边距：页面里的粘性日期条要贴在顶栏下面。 */
+  --bar-h: 48px;
+  --gutter-l: max(16px, env(safe-area-inset-left));
+  --gutter-r: max(16px, env(safe-area-inset-right));
   color-scheme: light;
   --bg: #faf9f6;
   --bg-sunk: #f3f3ef;
@@ -243,6 +257,19 @@
 ::view-transition-new(root) {
   animation-duration: 200ms;
   animation-timing-function: cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+@media (min-width: 961px) {
+  :root {
+    /* 桌面没有顶栏，日期条直接吸顶。 */
+    --bar-h: 0px;
+  }
+}
+
+/* 手机外壳里通到屏幕两侧的条带：顶栏、底部标签栏、日期条。 */
+@utility bleed {
+  margin-inline: calc(-1 * var(--gutter-l)) calc(-1 * var(--gutter-r));
+  padding-inline: var(--gutter-l) var(--gutter-r);
 }
 
 @media (prefers-reduced-motion: reduce) {

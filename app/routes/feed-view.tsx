@@ -45,6 +45,20 @@ export function formatBeijingTime(iso: string | null): string | null {
   return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}`;
 }
 
+const BEIJING_CLOCK = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** 时间轴左侧只放时分，日期已经在分组标头上。 */
+export function formatBeijingClock(iso: string | null): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : BEIJING_CLOCK.format(date);
+}
+
 /**
  * 互动数据的键名由采集脚本按信源决定，这里不预设某信源一定有哪些键：
  * 只渲染对象里实际存在的数字键，已知键翻成中文，未知键保留原名。
@@ -115,11 +129,15 @@ export function Engagement({
   const entries = engagementEntries(data);
   if (!entries.length) return null;
   return (
-    <span className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-4 ${className}`}>
+    <span className={`flex flex-wrap items-center gap-1.5 ${className}`}>
       {entries.map((entry) => (
-        <span key={entry.key} className="inline-flex items-baseline gap-1" title={entry.key}>
+        <span
+          key={entry.key}
+          title={entry.key}
+          className="inline-flex items-baseline gap-1 rounded-full bg-bg-sunk px-2 py-0.5 text-[11.5px] text-ink-4 ring-1 ring-inset ring-line-soft"
+        >
           <span>{entry.label}</span>
-          <span className="num text-ink-3">{formatCount(entry.value)}</span>
+          <span className="num font-semibold text-ink-2">{formatCount(entry.value)}</span>
         </span>
       ))}
     </span>
@@ -131,7 +149,11 @@ export function ItemTags({ tags, className = "" }: { tags: FeedTag[]; className?
   return (
     <span className={`flex flex-wrap items-center gap-1.5 ${className}`}>
       {tags.map((tag) => (
-        <span key={tag.id} className="chip" title={`主题：${tag.topicName}`}>
+        <span
+          key={tag.id}
+          title={`主题：${tag.topicName}`}
+          className="chip border-transparent bg-accent-soft font-medium text-accent"
+        >
           {tag.name}
         </span>
       ))}

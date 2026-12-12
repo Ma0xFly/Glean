@@ -47,7 +47,7 @@ export function ThemeSwitch({ className = "" }: { className?: string }) {
     <div
       role="radiogroup"
       aria-label="主题"
-      className={`relative grid h-[34px] grid-cols-2 rounded-full border border-line bg-bg-sunk p-[3px] ${className}`}
+      className={`relative grid h-[34px] w-[64px] grid-cols-2 rounded-full border border-line bg-bg-sunk p-[3px] ${className}`}
     >
       <span
         aria-hidden="true"

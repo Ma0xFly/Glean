@@ -2,9 +2,8 @@ import type { ActionFunctionArgs, MetaFunction } from "react-router";
 import { data, Form, Link, useActionData, useNavigation } from "react-router";
 import { getDatabase } from "../../src/server/database.ts";
 import { createManualItem, ManualItemError } from "../../src/server/manual.ts";
-import { ThemeSwitch } from "../components/shell/ThemeSwitch";
+import { PhoneBar } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
-import { Wordmark } from "../components/Wordmark";
 
 export const meta: MetaFunction = () => [{ title: "手动添加链接 · Glean" }];
 
@@ -37,31 +36,13 @@ export default function Submit() {
   const submitting = navigation.state === "submitting";
 
   return (
-    <div className="min-h-dvh bg-bg">
-      <header className="mx-auto flex w-full max-w-[720px] items-center justify-between gap-4 px-4 py-4 sm:px-6">
-        <Link to="/" aria-label="Glean 首页">
-          <Wordmark />
-        </Link>
-        <div className="flex items-center gap-2">
-          <ThemeSwitch />
-          <Link to="/" className={buttonClass("secondary")}>
-            返回新料
-          </Link>
-        </div>
-      </header>
+    <div className="pb-10">
+      <PhoneBar back={{ to: "/", label: "新料" }} title="手动添加链接" />
 
-      <main className="mx-auto w-full max-w-[720px] px-4 pb-20 sm:px-6">
-        <nav aria-label="面包屑" className="pt-4 text-[12.5px] text-ink-4">
-          <Link to="/" className="hover:text-ink">
-            新料
-          </Link>
-          <span className="mx-1.5">/</span>
-          <span>手动添加链接</span>
-        </nav>
-
-        <section className="card mt-3 px-5 py-6 sm:px-7">
-          <h1 className="text-[24px] font-semibold leading-tight tracking-tight text-ink">手动添加链接</h1>
-          <p className="mt-2 text-[13.5px] leading-relaxed text-ink-3">
+      <div className="mx-auto w-full max-w-[560px] pt-4 lg:pt-2">
+        <section className="card px-4 py-5 lg:px-7 lg:py-7">
+          <h1 className="hidden text-[24px] font-semibold tracking-tight text-ink lg:block">手动添加链接</h1>
+          <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-3">
             粘贴一个网址，条目会以「手动添加」收进新料。标题可以不填，留空时先用网址代替。
           </p>
 
@@ -114,7 +95,7 @@ export default function Submit() {
               />
             </label>
 
-            <div className="flex items-center gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
               <button type="submit" disabled={submitting} className={buttonClass("primary", "lg")}>
                 {submitting ? "添加中…" : "添加到新料"}
               </button>
@@ -122,7 +103,7 @@ export default function Submit() {
             </div>
           </Form>
         </section>
-      </main>
+      </div>
     </div>
   );
 }

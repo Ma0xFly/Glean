@@ -417,7 +417,7 @@ export default function AdminConfig() {
               <div className="space-y-5">
                 <Form
                   method="post"
-                  className="grid items-end gap-3 sm:grid-cols-[220px_minmax(0,1fr)_auto]"
+                  className="grid items-start gap-3 sm:grid-cols-[220px_minmax(0,1fr)_auto]"
                 >
                   <input type="hidden" name="intent" value="topic.update" />
                   <input type="hidden" name="id" value={topic.id} />
@@ -432,7 +432,7 @@ export default function AdminConfig() {
                       placeholder="描述你在这个主题里关心什么"
                     />
                   </Field>
-                  <div className="flex items-end">
+                  <div className="flex items-start pt-[22px]">
                     <Button type="submit" tone="primary">
                       保存主题
                     </Button>
@@ -523,7 +523,7 @@ export default function AdminConfig() {
         })}
 
         <Card title="添加主题">
-          <Form method="post" className="grid items-end gap-3 sm:grid-cols-[220px_minmax(0,1fr)_auto]">
+          <Form method="post" className="grid items-start gap-3 sm:grid-cols-[220px_minmax(0,1fr)_auto]">
             <input type="hidden" name="intent" value="topic.create" />
             <Field label="主题名称">
               <Input name="name" required />
@@ -531,7 +531,7 @@ export default function AdminConfig() {
             <Field label="兴趣画像">
               <Textarea name="interestProfile" rows={2} placeholder="可以稍后再填" />
             </Field>
-            <div className="flex items-end">
+            <div className="flex items-start pt-[22px]">
               <Button type="submit" tone="primary">
                 添加主题
               </Button>
