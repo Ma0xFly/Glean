@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import type { DatabaseSync } from "node:sqlite";
 import { ingestTokenAuth } from "./auth.ts";
 import { registerConfigRoutes } from "./config.server.ts";
+import { registerFeedRoutes } from "./feed.ts";
 import { createIngestFailureHandler, createIngestHandler, ingestBodyLimit } from "./ingest.ts";
 
 export interface AppOptions {
@@ -33,6 +34,8 @@ export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
 
   // 配置接口必须在令牌中间件之后登记，/api/ingest/config 才会先经过鉴权。
   registerConfigRoutes(app, db);
+  // 信息流读取接口公开，页面和测试共用同一套查询。
+  registerFeedRoutes(app, db);
 
   if (staticRoot) {
     // 只有带哈希的构建资源走静态文件；其余路径交给 React Router 渲染。

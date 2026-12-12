@@ -1,0 +1,177 @@
+import type { FeedTag } from "../../src/server/feed.ts";
+
+// 新料列表和条目详情共用的展示规则：信源中文名、北京时间、互动数据、标签。
+// 放在路由目录下而不是 app/components：它只服务这两页，避免把展示逻辑混进通用组件。
+
+const SOURCE_LABELS: Record<string, string> = {
+  bilibili: "B站",
+  x: "X",
+  wechat: "公众号",
+  manual: "手动添加",
+};
+
+export function sourceLabel(source: string): string {
+  return SOURCE_LABELS[source] ?? source;
+}
+
+const COLLECTION_METHOD_LABELS: Record<string, string> = {
+  keyword: "按关键词搜索",
+  account: "按账号取最近发帖",
+  manual: "手动添加",
+};
+
+export function collectionMethodLabel(method: string): string {
+  return COLLECTION_METHOD_LABELS[method] ?? method;
+}
+
+const BEIJING_TIME = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** 库里统一存 UTC ISO；列表和详情都按北京时间显示，服务端与客户端结果一致。 */
+export function formatBeijingTime(iso: string | null): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const parts = BEIJING_TIME.formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes): string => parts.find((item) => item.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}`;
+}
+
+/**
+ * 互动数据的键名由采集脚本按信源决定，这里不预设某信源一定有哪些键：
+ * 只渲染对象里实际存在的数字键，已知键翻成中文，未知键保留原名。
+ */
+const ENGAGEMENT_LABELS: Record<string, string> = {
+  view: "播放",
+  views: "播放",
+  play: "播放",
+  plays: "播放",
+  play_count: "播放",
+  video_view: "播放",
+  like: "点赞",
+  likes: "点赞",
+  like_count: "点赞",
+  favorite: "收藏",
+  favorites: "收藏",
+  favorite_count: "收藏",
+  fav: "收藏",
+  favs: "收藏",
+  comment: "评论",
+  comments: "评论",
+  comment_count: "评论",
+  retweet: "转发",
+  retweets: "转发",
+  repost: "转发",
+  reposts: "转发",
+  share: "转发",
+  shares: "转发",
+  forward: "转发",
+  reply: "回复",
+  replies: "回复",
+};
+
+export interface EngagementEntry {
+  key: string;
+  label: string;
+  value: number;
+}
+
+export function engagementEntries(engagement: Record<string, unknown> | null): EngagementEntry[] {
+  if (!engagement) return [];
+  const entries: EngagementEntry[] = [];
+  for (const [key, value] of Object.entries(engagement)) {
+    if (typeof value !== "number" || !Number.isFinite(value)) continue;
+    entries.push({ key, label: ENGAGEMENT_LABELS[key] ?? key, value });
+  }
+  return entries;
+}
+
+/** 中文界面里四位以上用「万」更易读；四舍五入到一位小数，去掉多余的 .0。 */
+function formatCount(value: number): string {
+  const trim = (scaled: number): string => {
+    const fixed = scaled >= 100 ? scaled.toFixed(0) : scaled.toFixed(1);
+    return fixed.replace(/\.0$/, "");
+  };
+  if (Math.abs(value) >= 100_000_000) return `${trim(value / 100_000_000)}亿`;
+  if (Math.abs(value) >= 10_000) return `${trim(value / 10_000)}万`;
+  return String(value);
+}
+
+export function Engagement({
+  data,
+  className = "",
+}: {
+  data: Record<string, unknown> | null;
+  className?: string;
+}) {
+  const entries = engagementEntries(data);
+  if (!entries.length) return null;
+  return (
+    <span className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-4 ${className}`}>
+      {entries.map((entry) => (
+        <span key={entry.key} className="inline-flex items-baseline gap-1" title={entry.key}>
+          <span>{entry.label}</span>
+          <span className="num text-ink-3">{formatCount(entry.value)}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+export function ItemTags({ tags, className = "" }: { tags: FeedTag[]; className?: string }) {
+  if (!tags.length) return null;
+  return (
+    <span className={`flex flex-wrap items-center gap-1.5 ${className}`}>
+      {tags.map((tag) => (
+        <span key={tag.id} className="chip" title={`主题：${tag.topicName}`}>
+          {tag.name}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+const CONDITION_LABELS: Record<string, string> = {
+  order: "排序",
+  sort: "排序",
+  windowDays: "时间范围（天）",
+  timeRange: "时间范围",
+  fetchLimit: "取数条数",
+  xMinLikes: "点赞下限",
+  sinceDate: "起始日期",
+  xSinceDate: "起始日期",
+};
+
+const ORDER_LABELS: Record<string, string> = {
+  favorite: "收藏",
+  comment: "评论",
+  like: "点赞",
+  latest: "最新",
+};
+
+export interface ConditionEntry {
+  key: string;
+  label: string;
+  value: string;
+}
+
+/** 采集条件是入库时原样保存的对象；键名未知时照原样显示，不能悄悄丢掉。 */
+export function conditionEntries(conditions: Record<string, unknown> | null): ConditionEntry[] {
+  if (!conditions) return [];
+  return Object.entries(conditions).map(([key, raw]) => {
+    let value: string;
+    if (raw === null || raw === undefined) value = "未设";
+    else if (key === "order" && typeof raw === "string") value = ORDER_LABELS[raw] ?? raw;
+    else if (typeof raw === "object") value = JSON.stringify(raw);
+    else if (typeof raw === "boolean") value = raw ? "是" : "否";
+    else value = String(raw);
+    return { key, label: CONDITION_LABELS[key] ?? key, value };
+  });
+}
