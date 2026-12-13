@@ -513,6 +513,19 @@ export async function screenItem(db: DatabaseSync, itemId: number, options: Mode
     // 内容在请求期间被采集更新过时不能标 done，否则新内容不会再进初筛队列。
     // 候选模型只做对比，不推进条目状态。
     if (purpose === "production") {
+      // 唯一约束不含 purpose：请求期间若已有同身份 candidate 行，INSERT OR IGNORE 会静默忽略。
+      // 必须按完整身份把那一行升级为 production，否则读层永远看不到这次线上初筛。
+      db.prepare(
+        `UPDATE model_screenings SET purpose = 'production'
+         WHERE item_id = ? AND content_hash = ? AND prompt_version = ?
+           AND interest_profiles_version = ? AND model = ?`,
+      ).run(
+        item.id,
+        item.content_hash,
+        settings.screeningPromptVersion,
+        profilesVersion,
+        options.screeningModel,
+      );
       db.prepare("UPDATE items SET model_status = 'done' WHERE id = ? AND content_hash = ?").run(
         item.id,
         item.content_hash,
