@@ -217,8 +217,9 @@ export function readModelSettings(db: DatabaseSync): ModelSettings {
 }
 
 /**
- * 部分更新。提示词内容真的变了才升版本；同样内容反复保存不会产生新身份，
- * 避免无意义地重判全库。提示词和版本在同一个事务里写，读取时不会看到半套值。
+ * 部分更新。一次保存算一次版本：请求里带了哪个提示词，哪个版本就 +1，
+ * 内容相同也升；只改阈值/权重不带提示词时版本不变。提示词和版本在同一个事务里写，
+ * 读取时不会看到半套值。
  */
 export function updateModelSettings(db: DatabaseSync, patch: unknown): ModelSettings {
   const data = parsePatch(patch);
@@ -226,9 +227,9 @@ export function updateModelSettings(db: DatabaseSync, patch: unknown): ModelSett
   const screeningPrompt = data.screeningPrompt ?? current.screeningPrompt;
   const scoringPrompt = data.scoringPrompt ?? current.scoringPrompt;
   const screeningPromptVersion =
-    screeningPrompt === current.screeningPrompt ? current.screeningPromptVersion : current.screeningPromptVersion + 1;
+    data.screeningPrompt === undefined ? current.screeningPromptVersion : current.screeningPromptVersion + 1;
   const scoringPromptVersion =
-    scoringPrompt === current.scoringPrompt ? current.scoringPromptVersion : current.scoringPromptVersion + 1;
+    data.scoringPrompt === undefined ? current.scoringPromptVersion : current.scoringPromptVersion + 1;
   // 部分更新也要按合并后的结果校验，否则只改一个权重会把库里留下不合法的组合。
   assertWeights(data.scoreWeight ?? current.scoreWeight, data.freshnessWeight ?? current.freshnessWeight);
 
