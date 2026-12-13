@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
@@ -175,6 +176,16 @@ async function likedTitles(server: TestServer): Promise<string[]> {
   return response.body.items.map((entry) => entry.title);
 }
 
+/** 唯一保留的直连库：制造旧版本才会留下的「有反馈却写着 out_of_range」的历史状态。 */
+function withDb<T>(dbPath: string, work: (db: DatabaseSync) => T): T {
+  const db = new DatabaseSync(dbPath);
+  try {
+    return work(db);
+  } finally {
+    db.close();
+  }
+}
+
 test("上下限之内放行，低于下限和高于上限记为超出范围", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
@@ -346,25 +357,27 @@ test("屏蔽优先于超出范围，解除屏蔽后恢复超出范围而不是�
   assert.deepEqual(await freshTitles(server), []);
 });
 
-test("反馈：👎 写 disliked 且不被重判覆盖，👍 从落选救回，之后改上下限再落选", async (t) => {
+test("反馈决定位置：👍 救回后上下限和无关规则重判都不再打落，屏蔽仍优先", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
-  const topicId = await createTopic(server, "主题");
-  const tagId = await createTag(server, topicId, "标签");
-  const limit = await saveLimit(server, tagId, "bilibili", 1000, null);
+  const topicA = await createTopic(server, "主题 A");
+  const tagA = await createTag(server, topicA, "标签 A");
+  const topicB = await createTopic(server, "主题 B");
+  await createTag(server, topicB, "标签 B");
+  const limit = await saveLimit(server, tagA, "bilibili", 1000, null);
   const pushed = await push(server, "bilibili", [
     item({
       title: "被误伤的条目",
       publishedAt: "2026-05-01T00:00:00Z",
       engagement: { favorite: 500 },
-      tagIds: [tagId],
+      tagIds: [tagA],
     }),
     item({
       title: "点过踩的条目",
       publishedAt: "2026-05-02T00:00:00Z",
       engagement: { favorite: 500 },
-      tagIds: [tagId],
+      tagIds: [tagA],
     }),
   ]);
   const rescuedId = pushedId(pushed, 0);
@@ -381,31 +394,165 @@ test("反馈：👎 写 disliked 且不被重判覆盖，👍 从落选救回，
   assert.equal((await itemDetail(server, rescuedId)).rejectionReason, null);
   assert.deepEqual(await likedTitles(server), ["被误伤的条目"]);
 
-  // 改上下限触发全库重判：被误伤的重新落选，disliked 不被覆盖成 out_of_range。
-  await saveLimit(server, tagId, "bilibili", 2000, null);
-  assert.equal((await itemDetail(server, rescuedId)).rejectionReason, "out_of_range");
+  // 改同一个标签的上下限、条目仍然超出范围：救回的位置不再被数字筛选取代。
+  await saveLimit(server, tagA, "bilibili", 2000, null);
+  assert.equal((await itemDetail(server, rescuedId)).rejectionReason, null);
   assert.equal((await itemDetail(server, dislikedId)).rejectionReason, "disliked");
+  assert.deepEqual(await likedTitles(server), ["被误伤的条目"]);
   assert.deepEqual(
     (await rejectedFeed(server, "&reason=disliked")).map((entry) => entry.title),
     ["点过踩的条目"],
   );
 
-  // 👎 的条目也能被 👍 救回；它同样不会在反馈时被数字筛选取代。
-  await feedback(server, dislikedId, "up", "再看一眼");
-  assert.equal((await itemDetail(server, dislikedId)).rejectionReason, null);
-  assert.deepEqual(await likedTitles(server), ["点过踩的条目"]);
+  // 给主题 B 加一条内容无关的屏蔽词也会触发全库重判；跨主题的改动同样不能把救回打落。
+  const unrelated = await createRule(server, {
+    kind: "block",
+    matchType: "keyword",
+    pattern: "主题 B 里才会出现的词",
+  });
+  assert.equal((await itemDetail(server, rescuedId)).rejectionReason, null);
+  assert.deepEqual(await likedTitles(server), ["被误伤的条目"]);
+  await deleteRule(server, "block", unrelated.id);
+  assert.equal((await itemDetail(server, rescuedId)).rejectionReason, null);
 
-  // 下一次上下限改动让两条都恢复 out_of_range，一起离开值得读。
-  await saveLimit(server, tagId, "bilibili", 3000, null);
-  assert.equal((await itemDetail(server, rescuedId)).rejectionReason, "out_of_range");
-  assert.equal((await itemDetail(server, dislikedId)).rejectionReason, "out_of_range");
+  // 屏蔽仍然优先：命中后落选，原因 blocked；删掉规则后按反馈回到值得读。
+  const hit = await createRule(server, { kind: "block", matchType: "keyword", pattern: "被误伤" });
+  assert.equal((await itemDetail(server, rescuedId)).rejectionReason, "blocked");
+  assert.deepEqual(
+    (await rejectedFeed(server, "&reason=blocked")).map((entry) => entry.title),
+    ["被误伤的条目"],
+  );
   assert.deepEqual(await likedTitles(server), []);
 
-  // 删除上下限后又都回到值得读（反馈都是 👍）。
+  await deleteRule(server, "block", hit.id);
+  assert.equal((await itemDetail(server, rescuedId)).rejectionReason, null);
+  assert.deepEqual(await likedTitles(server), ["被误伤的条目"]);
+
+  // 👎 的条目也能被 👍 救回；之后重判不会因为仍然超出范围把它改回 out_of_range。
+  await feedback(server, dislikedId, "up", "再看一眼");
+  assert.equal((await itemDetail(server, dislikedId)).rejectionReason, null);
+  assert.deepEqual(await likedTitles(server), ["点过踩的条目", "被误伤的条目"]);
+
+  await saveLimit(server, tagA, "bilibili", 3000, null);
+  assert.equal((await itemDetail(server, rescuedId)).rejectionReason, null);
+  assert.equal((await itemDetail(server, dislikedId)).rejectionReason, null);
+  assert.deepEqual(await likedTitles(server), ["点过踩的条目", "被误伤的条目"]);
+
+  // 删除上下限后仍留在值得读（反馈都是 👍）。
   await deleteLimit(server, limit.id);
   assert.equal((await itemDetail(server, rescuedId)).rejectionReason, null);
   assert.equal((await itemDetail(server, dislikedId)).rejectionReason, null);
   assert.deepEqual(await likedTitles(server), ["点过踩的条目", "被误伤的条目"]);
+});
+
+test("重判纠正历史状态：有 👍 的 out_of_range 变回空原因，有 👎 的变成 disliked", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicId = await createTopic(server, "主题");
+  const tagId = await createTag(server, topicId, "标签");
+  await saveLimit(server, tagId, "bilibili", 1000, null);
+  const pushed = await push(server, "bilibili", [
+    item({
+      title: "后来点了赞",
+      publishedAt: "2026-05-01T00:00:00Z",
+      engagement: { favorite: 500 },
+      tagIds: [tagId],
+    }),
+    item({
+      title: "后来点了踩",
+      publishedAt: "2026-05-02T00:00:00Z",
+      engagement: { favorite: 500 },
+      tagIds: [tagId],
+    }),
+  ]);
+  const upId = pushedId(pushed, 0);
+  const downId = pushedId(pushed, 1);
+  await feedback(server, upId, "up");
+  await feedback(server, downId, "down");
+
+  // 模拟旧版本留下的错误状态：反馈已经存在，原因却被重判写回 out_of_range。
+  withDb(server.dbPath, (db) => {
+    db.prepare("UPDATE items SET rejection_reason = 'out_of_range' WHERE id IN (?, ?)").run(upId, downId);
+  });
+  assert.equal((await itemDetail(server, upId)).rejectionReason, "out_of_range");
+  assert.equal((await itemDetail(server, downId)).rejectionReason, "out_of_range");
+
+  // 改上下限触发全库重判；条目仍然超出范围，位置必须按反馈纠正。
+  await saveLimit(server, tagId, "bilibili", 2000, null);
+  assert.equal((await itemDetail(server, upId)).rejectionReason, null);
+  assert.equal((await itemDetail(server, downId)).rejectionReason, "disliked");
+  assert.deepEqual(await likedTitles(server), ["后来点了赞"]);
+  assert.deepEqual(
+    (await rejectedFeed(server, "&reason=disliked")).map((entry) => entry.title),
+    ["后来点了踩"],
+  );
+});
+
+test("内容变了的条目重新入库时，有反馈的位置仍由反馈决定", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicId = await createTopic(server, "主题");
+  const tagId = await createTag(server, topicId, "标签");
+  await saveLimit(server, tagId, "bilibili", 1000, null);
+  const url = `https://example.com/${randomUUID()}`;
+  const first = await push(server, "bilibili", [
+    item({ title: "会被救回的条目", url, engagement: { favorite: 500 }, tagIds: [tagId] }),
+  ]);
+  const itemId = pushedId(first, 0);
+  assert.equal((await itemDetail(server, itemId)).rejectionReason, "out_of_range");
+
+  await feedback(server, itemId, "up");
+  assert.equal((await itemDetail(server, itemId)).rejectionReason, null);
+
+  // 内容变了才算 updated；入库重判仍会跑数字筛选，但反馈决定位置，不能再写回 out_of_range。
+  const updated = await push(server, "bilibili", [
+    item({ title: "改过标题的条目", url, engagement: { favorite: 500 }, tagIds: [tagId] }),
+  ]);
+  assert.equal(updated.updated, 1);
+  assert.equal((await itemDetail(server, itemId)).title, "改过标题的条目");
+  assert.equal((await itemDetail(server, itemId)).rejectionReason, null);
+  assert.deepEqual(await likedTitles(server), ["改过标题的条目"]);
+});
+
+test("下限为空不做数字筛选、上限也不生效；多标签里有一个下限为空就放行", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicId = await createTopic(server, "主题");
+  const upperOnly = await createTag(server, topicId, "只有上限");
+  const bothBounds = await createTag(server, topicId, "有上下限");
+  await saveLimit(server, upperOnly, "bilibili", null, 100);
+  await saveLimit(server, bothBounds, "bilibili", 100, 1000);
+
+  const pushed = await push(server, "bilibili", [
+    // 收藏 500 高于上限 100，但下限为空时这个标签整个不筛选，新料里能看到。
+    item({
+      title: "下限为空",
+      publishedAt: "2026-05-01T00:00:00Z",
+      engagement: { favorite: 500 },
+      tagIds: [upperOnly],
+    }),
+    // 多标签里只要有一个标签下限为空，整条不做数字筛选，另一个标签的上下限也不生效。
+    item({
+      title: "多标签含下限为空",
+      publishedAt: "2026-05-02T00:00:00Z",
+      engagement: { favorite: 50 },
+      tagIds: [bothBounds, upperOnly],
+    }),
+    // 上下限都填了时行为不变：低于下限仍然落选。
+    item({
+      title: "低于下限",
+      publishedAt: "2026-05-03T00:00:00Z",
+      engagement: { favorite: 50 },
+      tagIds: [bothBounds],
+    }),
+  ]);
+  assert.equal((await itemDetail(server, pushedId(pushed, 0))).rejectionReason, null);
+  assert.equal((await itemDetail(server, pushedId(pushed, 1))).rejectionReason, null);
+  assert.equal((await itemDetail(server, pushedId(pushed, 2))).rejectionReason, "out_of_range");
+  assert.deepEqual(await freshTitles(server), ["多标签含下限为空", "下限为空"]);
 });
 
 test("落选接口按原因、信源、标签筛选，坏参数返回 400，详情带原因", async (t) => {
