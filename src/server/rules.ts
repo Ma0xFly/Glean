@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { badRequest, readJsonBody } from "./http.ts";
+import { createScreeningEvaluator } from "./screening.ts";
 
 /**
  * 屏蔽规则与例外规则。
@@ -403,20 +404,27 @@ function writeFingerprint(db: DatabaseSync): void {
 
 function recomputeAllInTransaction(db: DatabaseSync): { affected: number; blocked: number } {
   const evaluate = createEvaluator(db, loadMatcher(db));
+  // 数字筛选和屏蔽规则共用这一遍全库扫描：先定屏蔽，再按最终状态定互动量。
+  const evaluateScreening = createScreeningEvaluator(db);
   const ids = db.prepare("SELECT id FROM items ORDER BY id").all() as unknown as { id: number }[];
   let affected = 0;
   let blocked = 0;
   for (const { id } of ids) {
     const evaluation = evaluate(id);
     if (!evaluation) continue;
-    if (evaluation.changed) affected += 1;
+    const blockingChanged = evaluation.changed;
     if (evaluation.blocked) blocked += 1;
+    // 屏蔽刚被解除时原因可能已置空，紧接着的数字筛选能把 out_of_range 补回来；
+    // 屏蔽仍生效时 screening 只在原因为空时写入，不会覆盖 blocked。
+    const screening = evaluateScreening(id);
+    // affected 统计状态变化过的条目数，不是变化次数：两条轴都变也只算一次。
+    if (blockingChanged || screening?.changed) affected += 1;
   }
   writeFingerprint(db);
   return { affected, blocked };
 }
 
-/** 对全库条目重判一次；同步完成，返回屏蔽状态发生变化的条目数。 */
+/** 对全库条目重判一次；同步完成，affected 统计屏蔽或数字筛选状态发生变化的条目数。 */
 export function recomputeAllItems(db: DatabaseSync): { affected: number; blocked: number } {
   return runInTransaction(db, () => recomputeAllInTransaction(db));
 }

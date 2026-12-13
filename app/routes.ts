@@ -4,6 +4,7 @@ import { type RouteConfig, index, layout, route } from "@react-router/dev/routes
 export default [
   index("routes/home.tsx"),
   route("submit", "routes/submit.tsx"),
+  route("rejected", "routes/rejected.tsx"),
   route("items/:id", "routes/item.tsx"),
   layout("routes/admin/layout.tsx", [
     route("admin/config", "routes/admin/config.tsx"),

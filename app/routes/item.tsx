@@ -8,16 +8,17 @@ import { PhoneBar } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
 import { ReadingLayout, RailSection } from "../components/ui/Page";
 import { IconChevronLeft } from "../components/icons";
-import { Engagement, ItemTags, collectionMethodLabel, conditionEntries, formatBeijingTime, sourceLabel } from "./feed-view";
+import {
+  Engagement,
+  ItemTags,
+  collectionMethodLabel,
+  conditionEntries,
+  formatBeijingTime,
+  rejectionReasonLabel,
+  sourceLabel,
+} from "./feed-view";
 
 export const meta: MetaFunction = () => [{ title: "条目详情 · Glean" }];
-
-const REJECTION_LABELS: Record<string, string> = {
-  blocked: "被屏蔽",
-  disliked: "点过 👎",
-  out_of_range: "超出范围",
-  below_threshold: "未达标",
-};
 
 export async function loader({ params }: LoaderFunctionArgs) {
   const id = Number(params.id);
@@ -199,7 +200,7 @@ export default function Item() {
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px] text-ink-4 lg:mt-4">
           <span className="chip">{sourceLabel(item.source)}</span>
           {item.rejectionReason ? (
-            <span className="chip text-hot">{REJECTION_LABELS[item.rejectionReason] ?? item.rejectionReason}</span>
+            <span className="chip text-hot">{rejectionReasonLabel(item.rejectionReason)}</span>
           ) : null}
           <span>{item.author ? `作者：${item.author}` : "作者未知"}</span>
           <time dateTime={item.publishedAt ?? undefined} className="mono">

@@ -92,17 +92,18 @@ export function saveFeedback(
       createdAt = now;
     }
 
-    // 👎 的条目归入落选列表，原因写「点过 👎」；👍 只撤销这个原因，
-    // 不碰屏蔽、超出范围等由其他模块写下的原因，避免反馈把它们的结论冲掉。
-    // 两条 UPDATE 都排除 blocked 或只清 disliked，作为规则判定的防御；
-    // 紧接着按当前规则重判一次，让屏蔽状态成为权威：被屏蔽的条目不会因为
-    // 再点 👍/👎 就回到新料或值得读，规则停用后又能按反馈恢复。
+    // 👎 的条目归入落选列表，原因写「点过 👎」，可以覆盖 out_of_range（用户明确表态优先）。
+    // 👍 撤销 disliked 和数字筛选写下的 out_of_range，相当于把误伤的条目救回「值得读」；
+    // 两者都不碰 blocked，随后按当前规则重判一次，让屏蔽状态成为权威。
+    // 这里刻意不重跑数字筛选：否则救回的条目会立刻被上下限再次判出去，救援就失效了。
     if (verdict === "down") {
       db.prepare("UPDATE items SET rejection_reason = 'disliked' WHERE id = ? AND rejection_reason IS NOT 'blocked'").run(
         itemId,
       );
     } else {
-      db.prepare("UPDATE items SET rejection_reason = NULL WHERE id = ? AND rejection_reason = 'disliked'").run(itemId);
+      db.prepare(
+        "UPDATE items SET rejection_reason = NULL WHERE id = ? AND rejection_reason IN ('disliked', 'out_of_range')",
+      ).run(itemId);
     }
     evaluateItemBlocking(db, itemId);
 

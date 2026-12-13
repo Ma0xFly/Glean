@@ -2,8 +2,13 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Hono } from "hono";
 
 /** 信源和采集方式的取值由入库接口约束，这里保留原始字符串，展示层负责中文名。 */
-export type ItemSource = "bilibili" | "x" | "wechat" | "manual";
+export const ITEM_SOURCES = ["bilibili", "x", "wechat", "manual"] as const;
+export type ItemSource = (typeof ITEM_SOURCES)[number];
 export type CollectionMethod = "keyword" | "account" | "manual";
+
+/** 落选原因的取值和 items.rejection_reason 的 CHECK 约束保持一致。 */
+export const REJECTION_REASONS = ["blocked", "out_of_range", "disliked", "below_threshold"] as const;
+export type RejectionReason = (typeof REJECTION_REASONS)[number];
 
 export interface FeedTag {
   id: number;
@@ -60,6 +65,16 @@ export interface FeedFilter {
   tagId: number | null;
 }
 
+/** 落选列表在信息流筛选之外再按原因和信源收窄。 */
+export interface RejectedFeedFilter extends FeedFilter {
+  reason: RejectionReason | null;
+  source: ItemSource | null;
+}
+
+export interface RejectedFeedItem extends FeedItem {
+  rejectionReason: RejectionReason;
+}
+
 interface FeedRow {
   id: number;
   source: ItemSource;
@@ -87,6 +102,10 @@ interface LikedRow extends FeedRow {
   feedback_verdict: "up";
   feedback_reason: string | null;
   feedback_created_at: string;
+}
+
+interface RejectedRow extends FeedRow {
+  rejection_reason: RejectionReason;
 }
 
 const ITEM_COLUMNS = `i.id, i.source, i.collection_method, i.search_term, i.collection_conditions,
@@ -147,8 +166,44 @@ export function readLikedFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
   }));
 }
 
+/**
+ * 落选列表：所有带 rejection_reason 的条目，排序和新料一致。
+ * 原因、信源、主题、标签都是可选收窄条件，互不覆盖。
+ */
+export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): RejectedFeedItem[] {
+  const clauses = ["i.rejection_reason IS NOT NULL"];
+  const params: (string | number)[] = [];
+  if (filter.reason !== null) {
+    clauses.push("i.rejection_reason = ?");
+    params.push(filter.reason);
+  }
+  if (filter.source !== null) {
+    clauses.push("i.source = ?");
+    params.push(filter.source);
+  }
+  pushFilterClauses(clauses, params, filter);
+
+  const rows = db
+    .prepare(
+      `SELECT ${ITEM_COLUMNS}
+       FROM items i
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY (i.published_at IS NULL) ASC, i.published_at DESC, i.id DESC`,
+    )
+    .all(...params) as unknown as RejectedRow[];
+
+  const tags = readTagsForItems(
+    db,
+    rows.map((row) => row.id),
+  );
+  return rows.map((row) => ({
+    ...toFeedItem(row, tags.get(row.id) ?? []),
+    rejectionReason: row.rejection_reason,
+  }));
+}
+
 /** 主题/标签筛选对新料和值得读含义相同；抽出来避免两个视图的条件渐渐分叉。 */
-function pushFilterClauses(clauses: string[], params: number[], filter: FeedFilter): void {
+function pushFilterClauses(clauses: string[], params: (string | number)[], filter: FeedFilter): void {
   if (filter.topicId !== null) {
     // 同一条目可能挂多个标签：用 EXISTS 判断归属，避免 JOIN 出重复行。
     // 公众号条目没有标签，归主题靠作者名和订阅配置的关联。
@@ -292,13 +347,21 @@ function parseFilterId(value: string | undefined): { ok: true; value: number | n
   return Number.isInteger(id) && id > 0 ? { ok: true, value: id } : { ok: false };
 }
 
+/** 页面 loader 对坏参数按未筛选处理，接口则用它返回 400；两边共用同一份取值表。 */
+function parseEnumParam<T extends string>(
+  value: string | undefined,
+  allowed: readonly T[],
+): { ok: true; value: T | null } | { ok: false } {
+  if (value === undefined || value === "") return { ok: true, value: null };
+  return (allowed as readonly string[]).includes(value) ? { ok: true, value: value as T } : { ok: false };
+}
+
 /** 登记信息流的读取接口；页面 loader 直接调用同一组 read 函数，不绕 HTTP。 */
 export function registerFeedRoutes(app: Hono, db: DatabaseSync): void {
   app.get("/api/feed", (c) => {
-    const requestedView = c.req.query("view");
-    const view = requestedView ?? "fresh";
-    if (view !== "fresh" && view !== "liked") {
-      return c.json({ error: "invalid_query", message: "view 只能是 fresh 或 liked" }, 400);
+    const view = c.req.query("view") ?? "fresh";
+    if (view !== "fresh" && view !== "liked" && view !== "rejected") {
+      return c.json({ error: "invalid_query", message: "view 只能是 fresh、liked 或 rejected" }, 400);
     }
 
     const topicId = parseFilterId(c.req.query("topicId"));
@@ -307,6 +370,20 @@ export function registerFeedRoutes(app: Hono, db: DatabaseSync): void {
       return c.json({ error: "invalid_query", message: "topicId 和 tagId 必须是正整数" }, 400);
     }
     const filter = { topicId: topicId.value, tagId: tagId.value };
+
+    if (view === "rejected") {
+      // 原因和信源只对落选列表有意义；新料和值得读收到这些参数直接忽略。
+      const reason = parseEnumParam(c.req.query("reason"), REJECTION_REASONS);
+      const source = parseEnumParam(c.req.query("source"), ITEM_SOURCES);
+      if (!reason.ok || !source.ok) {
+        return c.json({ error: "invalid_query", message: "reason 或 source 的取值不合法" }, 400);
+      }
+      return c.json({
+        items: readRejectedFeed(db, { ...filter, reason: reason.value, source: source.value }),
+        topics: readFeedTopics(db),
+      });
+    }
+
     return c.json({
       items: view === "liked" ? readLikedFeed(db, filter) : readFeed(db, filter),
       topics: readFeedTopics(db),

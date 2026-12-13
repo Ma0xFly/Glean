@@ -5,6 +5,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { badRequest, readJsonBody } from "./http.ts";
 import { createItemEvaluator } from "./rules.ts";
+import { createScreeningEvaluator } from "./screening.ts";
 import { normalizeUrl } from "./url.ts";
 
 /** 每批上限来自 spec；超限整批拒绝，避免半批写入。 */
@@ -188,8 +189,9 @@ export function createIngestHandler(db: DatabaseSync) {
 
     const counts: IngestCounts = { received: items.length, inserted: 0, updated: 0, unchanged: 0, invalid };
     const now = new Date().toISOString();
-    // 整批复用同一份规则快照：这批条目入库后马上判定，减少重复编译正则。
+    // 整批复用同一份规则和上下限快照：这批条目入库后马上判定，避免逐条重新编译或查库。
     const evaluateItem = createItemEvaluator(db);
+    const evaluateScreening = createScreeningEvaluator(db);
     let runId: number;
 
     db.exec("BEGIN IMMEDIATE");
@@ -219,6 +221,8 @@ export function createIngestHandler(db: DatabaseSync) {
         const searchTerm = item.searchTerm ?? null;
 
         let itemId: number;
+        // 数字筛选依赖标签，必须等本轮 item_tags 写完后才能判定；屏蔽规则不看标签。
+        let needsScreening = false;
         if (!existing) {
           const result = insertItem.run(
             source,
@@ -243,6 +247,7 @@ export function createIngestHandler(db: DatabaseSync) {
           results[index] = { id: itemId, url, outcome: "inserted" };
           // 被屏蔽的条目照常入库，判定结果写进 block_hits 和 rejection_reason。
           evaluateItem(itemId);
+          needsScreening = true;
         } else if (existing.content_hash === hash) {
           // 内容没变：不碰模型状态，也不重新计算；只留下一笔“刚又见到”的时间。
           touchItem.run(now, existing.id);
@@ -273,6 +278,7 @@ export function createIngestHandler(db: DatabaseSync) {
           results[index] = { id: itemId, url, outcome: "updated" };
           // 内容变了模型状态会重置，落选原因交给规则按新内容重判。
           evaluateItem(itemId);
+          needsScreening = true;
         }
 
         // keyword 属于某个标签，tagIds 漏传时用它补上归属，避免关键词信息丢失。
@@ -284,6 +290,8 @@ export function createIngestHandler(db: DatabaseSync) {
         for (const tagId of effectiveTagIds) {
           upsertItemTag.run(itemId, tagId, tagId === keywordTag ? item.keywordId! : null);
         }
+        // 只对入库或内容变了的条目判定；内容和标签都没动的条目一律不重算。
+        if (needsScreening) evaluateScreening(itemId);
       }
 
       // inserted_count 只记新建条目；更新没有重新“入库”，但仍写运行记录。

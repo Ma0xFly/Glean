@@ -14,6 +14,18 @@ export function sourceLabel(source: string): string {
   return SOURCE_LABELS[source] ?? source;
 }
 
+const REJECTION_REASON_LABELS: Record<string, string> = {
+  blocked: "被屏蔽",
+  out_of_range: "超出范围",
+  disliked: "点过 👎",
+  below_threshold: "未达标",
+};
+
+/** 落选原因在列表、详情和筛选里用同一套中文名。 */
+export function rejectionReasonLabel(reason: string): string {
+  return REJECTION_REASON_LABELS[reason] ?? reason;
+}
+
 const COLLECTION_METHOD_LABELS: Record<string, string> = {
   keyword: "按关键词搜索",
   account: "按账号取最近发帖",

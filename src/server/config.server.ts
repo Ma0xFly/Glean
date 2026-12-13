@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { badRequest, readJsonBody } from "./http.ts";
+import { recomputeAllItems } from "./rules.ts";
 
 /** 业务规则错误：带 HTTP 状态码，JSON 接口和页面 action 用同一套提示。 */
 export class ConfigError extends Error {
@@ -681,6 +682,7 @@ export function saveEngagementLimit(db: DatabaseSync, input: unknown): Engagemen
   const existing = db
     .prepare("SELECT id FROM engagement_limits WHERE tag_id = ? AND source = ?")
     .get(data.tagId, data.source) as unknown as IdRow | undefined;
+  let id: number;
   try {
     if (existing) {
       db.prepare(
@@ -688,20 +690,26 @@ export function saveEngagementLimit(db: DatabaseSync, input: unknown): Engagemen
          SET min_value = ?, max_value = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          WHERE id = ?`,
       ).run(minValue, maxValue, existing.id);
-      return { id: existing.id, tagId: data.tagId, source: data.source, minValue, maxValue };
+      id = existing.id;
+    } else {
+      const row = db
+        .prepare("INSERT INTO engagement_limits (tag_id, source, min_value, max_value) VALUES (?, ?, ?, ?) RETURNING id")
+        .get(data.tagId, data.source, minValue, maxValue) as unknown as IdRow;
+      id = row.id;
     }
-    const row = db
-      .prepare("INSERT INTO engagement_limits (tag_id, source, min_value, max_value) VALUES (?, ?, ?, ?) RETURNING id")
-      .get(data.tagId, data.source, minValue, maxValue) as unknown as IdRow;
-    return { id: row.id, tagId: data.tagId, source: data.source, minValue, maxValue };
   } catch (error) {
     translateSqliteError(error);
   }
+  // 写入成功后再重判：上下限的修改要立刻作用到库里已有的条目。
+  recomputeAllItems(db);
+  return { id, tagId: data.tagId, source: data.source, minValue, maxValue };
 }
 
 export function deleteEngagementLimit(db: DatabaseSync, id: number): void {
   const result = db.prepare("DELETE FROM engagement_limits WHERE id = ?").run(id);
   if (result.changes === 0) throw new ConfigError(404, "互动量上下限不存在");
+  // 删掉上下限后该标签不再参与数字筛选，已有条目要立刻恢复。
+  recomputeAllItems(db);
 }
 
 export function createWechatSubscription(db: DatabaseSync, input: unknown): WechatSubscriptionConfig {

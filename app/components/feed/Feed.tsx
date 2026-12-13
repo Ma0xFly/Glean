@@ -32,11 +32,11 @@ const DAY_WEEKDAY = new Intl.DateTimeFormat("zh-CN", {
   weekday: "short",
 });
 
-interface DayGroup {
+interface DayGroup<Item extends FeedItem = FeedItem> {
   key: string;
   date: string;
   weekday: string | null;
-  items: FeedItem[];
+  items: Item[];
 }
 
 function readDay(iso: string | null): { key: string; date: string; weekday: string } | null {
@@ -54,8 +54,8 @@ function readDay(iso: string | null): { key: string; date: string; weekday: stri
 }
 
 /** 服务端已经按发布时间倒序；这里只按北京日期切段，未知时间落在最后。 */
-function groupByDay(items: FeedItem[]): DayGroup[] {
-  const groups: DayGroup[] = [];
+function groupByDay<Item extends FeedItem>(items: Item[]): DayGroup<Item>[] {
+  const groups: DayGroup<Item>[] = [];
   for (const item of items) {
     const day = readDay(item.publishedAt);
     const key = day?.key ?? "unknown";
@@ -69,7 +69,7 @@ function groupByDay(items: FeedItem[]): DayGroup[] {
   return groups;
 }
 
-function DayHeader({ group }: { group: DayGroup }) {
+function DayHeader({ group }: { group: DayGroup<FeedItem> }) {
   return (
     <div className="bleed sticky top-[var(--bar-h)] z-20 bg-bg-sunk lg:mx-0 lg:bg-bg lg:px-0">
       <div className="flex h-9 items-center gap-2 lg:h-11 lg:gap-3">
@@ -102,7 +102,7 @@ function TimelineSlot({ at, children }: { at: string | null; children: ReactNode
   );
 }
 
-function FeedCard({ item, footer }: { item: FeedItem; footer?: ReactNode }) {
+function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode; badge?: ReactNode }) {
   const publishedAt = formatBeijingTime(item.publishedAt);
   return (
     <article className="relative min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4">
@@ -110,6 +110,7 @@ function FeedCard({ item, footer }: { item: FeedItem; footer?: ReactNode }) {
         <span className="inline-flex h-[22px] shrink-0 items-center rounded-full bg-bg-sunk px-2 text-[11.5px] font-medium text-ink-3 ring-1 ring-inset ring-line-soft">
           {sourceLabel(item.source)}
         </span>
+        {badge ? <span className="shrink-0">{badge}</span> : null}
         <span className="min-w-0 truncate text-ink-3">{item.author ?? "作者未知"}</span>
         <time dateTime={item.publishedAt ?? undefined} className="mono ml-auto shrink-0 text-[11.5px]">
           {publishedAt ?? "时间未知"}
@@ -135,7 +136,15 @@ function FeedCard({ item, footer }: { item: FeedItem; footer?: ReactNode }) {
   );
 }
 
-export function DayList({ items, footer }: { items: FeedItem[]; footer?: (item: FeedItem) => ReactNode }) {
+export function DayList<Item extends FeedItem>({
+  items,
+  footer,
+  badge,
+}: {
+  items: Item[];
+  footer?: (item: Item) => ReactNode;
+  badge?: (item: Item) => ReactNode;
+}) {
   const groups = groupByDay(items);
   return (
     <div>
@@ -145,7 +154,7 @@ export function DayList({ items, footer }: { items: FeedItem[]; footer?: (item: 
           <ol className="divide-y divide-line-soft lg:divide-y-0 lg:pt-1">
             {group.items.map((item) => (
               <TimelineSlot key={item.id} at={item.publishedAt}>
-                <FeedCard item={item} footer={footer?.(item)} />
+                <FeedCard item={item} footer={footer?.(item)} badge={badge?.(item)} />
               </TimelineSlot>
             ))}
           </ol>
@@ -166,7 +175,7 @@ export function feedHref(topicId: number | null, tagId: number | null): string {
 const PILL =
   "inline-flex h-[30px] shrink-0 items-center whitespace-nowrap rounded-full px-3 text-[12.5px] transition-colors";
 
-function FilterPill({ to, active, children }: { to: string; active: boolean; children: ReactNode }) {
+export function FilterPill({ to, active, children }: { to: string; active: boolean; children: ReactNode }) {
   return (
     <Link
       to={to}
