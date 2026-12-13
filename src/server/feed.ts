@@ -151,11 +151,12 @@ export function readLikedFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
 function pushFilterClauses(clauses: string[], params: number[], filter: FeedFilter): void {
   if (filter.topicId !== null) {
     // 同一条目可能挂多个标签：用 EXISTS 判断归属，避免 JOIN 出重复行。
-    // 公众号条目没有标签，归主题靠作者名和订阅配置的关联；两条分支复用同一个参数。
+    // 公众号条目没有标签，归主题靠作者名和订阅配置的关联。
+    // 两处都用匿名占位符、按出现顺序绑定，避免以后在前方插入条件时编号错位。
     clauses.push(
-      "(EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.topic_id = ?1) OR (i.source = 'wechat' AND EXISTS (SELECT 1 FROM wechat_subscriptions w WHERE w.topic_id = ?1 AND w.account_name = i.author)))",
+      "(EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.topic_id = ?) OR (i.source = 'wechat' AND EXISTS (SELECT 1 FROM wechat_subscriptions w WHERE w.topic_id = ? AND w.account_name = i.author)))",
     );
-    params.push(filter.topicId);
+    params.push(filter.topicId, filter.topicId);
   }
   if (filter.tagId !== null) {
     clauses.push("EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.tag_id = ?)");
