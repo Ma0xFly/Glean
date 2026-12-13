@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { createServer, type IncomingHttpHeaders } from "node:http";
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -47,6 +47,9 @@ interface Gateway {
   /** 等到同时有 limit 个请求在飞再一起放行；用于确定性地观察并发峰值。 */
   holdScreeningAtConcurrency(limit: number): void;
   holdChatAtConcurrency(limit: number): void;
+  /** 模拟上游挂住：请求已到达，但永不返回响应，直到客户端超时断开。 */
+  screeningHang: boolean;
+  chatHang: boolean;
   close(): Promise<void>;
 }
 
@@ -154,6 +157,16 @@ async function readRequestBody(stream: NodeJS.ReadableStream): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+async function waitForClientAbort(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  const closed = Promise.withResolvers<void>();
+  response.once("close", () => closed.resolve());
+  request.once("aborted", () => {
+    response.destroy();
+    closed.resolve();
+  });
+  await closed.promise;
+}
+
 async function startGateway(): Promise<Gateway> {
   let screeningGate: Promise<void> | null = null;
   let releaseScreeningGate: (() => void) | null = null;
@@ -180,6 +193,8 @@ async function startGateway(): Promise<Gateway> {
       chatGateLimit = limit;
       releaseChatGate = gate.resolve;
     },
+    screeningHang: false,
+    chatHang: false,
     close: async () => {},
   };
   let screeningActive = 0;
@@ -200,6 +215,10 @@ async function startGateway(): Promise<Gateway> {
         screeningActive += 1;
         gateway.screeningPeak = Math.max(gateway.screeningPeak, screeningActive);
         try {
+          if (gateway.screeningHang) {
+            await waitForClientAbort(request, response);
+            return;
+          }
           if (releaseScreeningGate && screeningActive >= screeningGateLimit) {
             releaseScreeningGate();
             releaseScreeningGate = null;
@@ -218,6 +237,10 @@ async function startGateway(): Promise<Gateway> {
         chatActive += 1;
         gateway.chatPeak = Math.max(gateway.chatPeak, chatActive);
         try {
+          if (gateway.chatHang) {
+            await waitForClientAbort(request, response);
+            return;
+          }
           if (releaseChatGate && chatActive >= chatGateLimit) {
             releaseChatGate();
             releaseChatGate = null;
@@ -247,6 +270,8 @@ async function startGateway(): Promise<Gateway> {
   gateway.close = async () => {
     const closed = Promise.withResolvers<void>();
     server.close((error) => (error ? closed.reject(error) : closed.resolve()));
+    // 超时测试会故意留下挂住的响应；测试结束时强拆连接，不把 keep-alive 计时算进用例。
+    server.closeAllConnections();
     await closed.promise;
   };
   return gateway;
@@ -311,10 +336,6 @@ async function createTopic(server: TestServer, name: string, interestProfile?: s
 
 async function createTag(server: TestServer, topicId: number, name: string): Promise<number> {
   return (await adminJson<{ id: number }>(server, "POST", "/tags", { topicId, name })).id;
-}
-
-async function updateTopicProfile(server: TestServer, topicId: number, interestProfile: string): Promise<void> {
-  await adminJson(server, "PATCH", `/topics/${topicId}`, { interestProfile });
 }
 
 async function push(
@@ -791,6 +812,95 @@ test("失败后退避未到时间不会重试", async (t) => {
   assert.equal(failure.attempts, 1);
   assert.match(failure.last_error, /初筛输出不合规/);
   assert.ok(Date.parse(failure.next_attempt_at) > Date.now());
+});
+
+test("模型请求超时会结束 tick、回 pending 并记录一次失败，后续不会卡住", async (t) => {
+  // 真实计时器正是要验证的行为：假接口收到请求后永不响应，200ms 足够本机请求到达；
+  // 超时后 runner 必须从 await 里返回，而不是让整个队列停摆。
+  const { gateway, server } = await startHarness(t, { requestTimeoutMs: 200, retryBaseMs: 60_000 });
+  const topicId = await createTopic(server, "主题", "兴趣画像");
+  const tagId = await createTag(server, topicId, "标签");
+  const pushed = await push(server, "bilibili", [item({ tagIds: [tagId] })]);
+  const itemId = pushedId(pushed);
+
+  gateway.screeningHang = true;
+  const startedAt = Date.now();
+  await runnerOf(server).tick();
+  assert.ok(Date.now() - startedAt < 3_000, "tick 应在模型请求超时后返回");
+  assert.equal(gateway.screeningRequests.length, 1);
+
+  const stored = withDb(server, (db) => {
+    const failures = db
+      .prepare("SELECT attempts, last_error FROM model_call_failures WHERE item_id = ? AND stage = 'screening'")
+      .all(itemId) as { attempts: number; last_error: string }[];
+    return { status: itemStatus(db, itemId), failures };
+  });
+  assert.equal(stored.status, "pending");
+  assert.equal(stored.failures.length, 1);
+  assert.equal(stored.failures[0]!.attempts, 1);
+  assert.match(stored.failures[0]!.last_error, /超时|timeout/i);
+
+  // 退避未到，再 tick 不应重新请求，也不应挂住。
+  const secondStartedAt = Date.now();
+  await runnerOf(server).tick();
+  assert.ok(Date.now() - secondStartedAt < 1_000, "退避期间 tick 应立即返回");
+  assert.equal(gateway.screeningRequests.length, 1);
+
+  // 放行并拨回退避时间后，队列能继续完成。
+  gateway.screeningHang = false;
+  withDb(server, (db) => {
+    db.prepare(
+      "UPDATE model_call_failures SET next_attempt_at = ? WHERE item_id = ? AND stage = 'screening'",
+    ).run(new Date(0).toISOString(), itemId);
+  });
+  await runnerOf(server).tick();
+  assert.equal(gateway.screeningRequests.length, 2);
+  assert.equal(withDb(server, (db) => itemStatus(db, itemId)), "done");
+});
+
+test("打分请求超时不会写 judgment，记录失败且不改变条目状态", async (t) => {
+  const { gateway, server } = await startHarness(t, { requestTimeoutMs: 200, retryBaseMs: 60_000 });
+  const topicId = await createTopic(server, "主题", "兴趣画像");
+  const tagId = await createTag(server, topicId, "标签");
+  const pushed = await push(server, "bilibili", [item({ tagIds: [tagId] })]);
+  const itemId = pushedId(pushed);
+
+  gateway.chatHang = true;
+  const startedAt = Date.now();
+  await runnerOf(server).tick();
+  assert.ok(Date.now() - startedAt < 3_000, "tick 应在打分请求超时后返回");
+  assert.equal(gateway.screeningRequests.length, 1);
+  assert.equal(gateway.chatRequests.length, 1);
+
+  const stored = withDb(server, (db) => {
+    const failure = db
+      .prepare("SELECT attempts, last_error FROM model_call_failures WHERE item_id = ? AND stage = 'scoring'")
+      .get(itemId) as { attempts: number; last_error: string };
+    return {
+      status: itemStatus(db, itemId),
+      judgments: countRows(db, "SELECT COUNT(*) AS count FROM model_judgments WHERE item_id = ?", itemId),
+      failure,
+    };
+  });
+  assert.equal(stored.status, "done");
+  assert.equal(stored.judgments, 0);
+  assert.equal(stored.failure.attempts, 1);
+  assert.match(stored.failure.last_error, /超时|timeout/i);
+
+  const secondStartedAt = Date.now();
+  await runnerOf(server).tick();
+  assert.ok(Date.now() - secondStartedAt < 1_000, "退避期间评分队列不应挂住");
+  assert.equal(gateway.chatRequests.length, 1);
+
+  gateway.chatHang = false;
+  withDb(server, (db) => {
+    db.prepare(
+      "UPDATE model_call_failures SET next_attempt_at = ? WHERE item_id = ? AND stage = 'scoring'",
+    ).run(new Date(0).toISOString(), itemId);
+  });
+  await runnerOf(server).tick();
+  assert.equal(gateway.chatRequests.length, 2);
+  assert.equal(withDb(server, (db) => countRows(db, "SELECT COUNT(*) AS count FROM model_judgments WHERE item_id = ?", itemId)), 1);
 });
 
 test("初筛挡掉的多个条目都不产生任何打分调用", async (t) => {
