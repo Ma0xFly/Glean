@@ -192,21 +192,28 @@ here = Path(__file__).resolve().parent
 with open(here / "calls.jsonl", "a", encoding="utf-8") as log:
     log.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
 responses = json.loads((here / "responses.json").read_text(encoding="utf-8"))
-term = sys.argv[3] if len(sys.argv) > 3 else ""
-envelope = responses.get(term)
+defaults = json.loads((here / "defaults.json").read_text(encoding="utf-8"))
+action = sys.argv[2] if len(sys.argv) > 2 else ""
+target = sys.argv[3] if len(sys.argv) > 3 else ""
+envelope = responses.get(f"{action}:{target}", defaults.get(action))
 if envelope is None:
-    envelope = {"ok": False, "error": {"code": "FAKE_MISSING", "message": f"no replay for {term}"}}
+    envelope = {"ok": False, "error": {"code": "FAKE_MISSING", "message": f"no replay for {action}:{target}"}}
 print(json.dumps(envelope, ensure_ascii=False))
 sys.exit(0 if envelope.get("ok") else 1)
 """
 
 
 class FakeAgentReach:
-    def __init__(self, directory, responses):
+    def __init__(self, directory, responses, defaults=None):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
+        # defaults 按动作兜底（如 subtitle 统一回 NOT_FOUND），避免为成百上千条
+        # 视频逐个手写回放；精确的 action:target 仍然优先。
         (self.directory / "responses.json").write_text(
             json.dumps(responses, ensure_ascii=False), encoding="utf-8"
+        )
+        (self.directory / "defaults.json").write_text(
+            json.dumps(defaults or {}, ensure_ascii=False), encoding="utf-8"
         )
         self.calls_path = self.directory / "calls.jsonl"
         self.bin = self.directory / "agent-reach"
@@ -238,8 +245,8 @@ class PusherTest(unittest.TestCase):
         self.server = FakeIngestServer(configs, token=token).start()
         return self.server
 
-    def make_reach(self, responses):
-        return FakeAgentReach(self.tmp / "reach", responses)
+    def make_reach(self, responses, defaults=None):
+        return FakeAgentReach(self.tmp / "reach", responses, defaults=defaults)
 
     def run_pusher(self, script=PUSH_PY, token=TOKEN, url=None, bin_path=None):
         env = os.environ.copy()
@@ -288,7 +295,7 @@ class PusherTest(unittest.TestCase):
             },
         ]
         self.start_server([make_config(keywords)])
-        reach = self.make_reach({kw["searchTerm"]: reach_ok([]) for kw in keywords})
+        reach = self.make_reach({f"search:{kw['searchTerm']}": reach_ok([]) for kw in keywords})
 
         completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
 
@@ -354,7 +361,10 @@ class PusherTest(unittest.TestCase):
             "raw": {"bvid": "BVpartial", "play": "100", "review": 8, "danmaku": 10},
         }
         entries = [special, partial] + [bili_entry(index) for index in range(2, 501)]
-        reach = self.make_reach({"herdr": reach_ok(entries)})
+        reach = self.make_reach(
+            {"search:herdr": reach_ok(entries)},
+            defaults={"subtitle": reach_error("NOT_FOUND", "这些视频没有字幕")},
+        )
 
         completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
 
@@ -398,9 +408,10 @@ class PusherTest(unittest.TestCase):
         self.start_server([make_config(keywords)])
         reach = self.make_reach(
             {
-                "good": reach_ok([bili_entry(1), bili_entry(2)]),
-                "missing": reach_error("NOT_FOUND", "没有找到结果"),
-            }
+                "search:good": reach_ok([bili_entry(1), bili_entry(2)]),
+                "search:missing": reach_error("NOT_FOUND", "没有找到结果"),
+            },
+            defaults={"subtitle": reach_error("NOT_FOUND", "这些视频没有字幕")},
         )
 
         completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
@@ -413,7 +424,10 @@ class PusherTest(unittest.TestCase):
         self.assertIn("NOT_FOUND", completed.stderr)
 
         # 未知排序的关键词根本没调用 Agent-Reach，其他关键词照常跑。
-        self.assertEqual([call[2] for call in reach.calls()], ["good", "missing"])
+        self.assertEqual(
+            [call[2] for call in reach.calls() if call[1] == "search"],
+            ["good", "missing"],
+        )
         self.assertEqual(len(self.server.ingest_requests), 1)
         pushed = self.server.ingest_requests[0]["items"]
         self.assertEqual([item["tagIds"] for item in pushed], [[2], [2]])
@@ -438,7 +452,10 @@ class PusherTest(unittest.TestCase):
             return 200, default_ingest_response(payload)
 
         self.server.ingest_responder = responder
-        reach = self.make_reach({"herdr": reach_ok([bili_entry(1)])})
+        reach = self.make_reach(
+            {"search:herdr": reach_ok([bili_entry(1)])},
+            defaults={"subtitle": reach_error("NOT_FOUND", "这个视频没有字幕")},
+        )
 
         completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
 
@@ -458,7 +475,10 @@ class PusherTest(unittest.TestCase):
             return 400, {"error": "unknown_keyword_id", "keywordId": 7, "keywordIds": [7]}
 
         self.server.ingest_responder = responder
-        reach = self.make_reach({"herdr": reach_ok([bili_entry(1)])})
+        reach = self.make_reach(
+            {"search:herdr": reach_ok([bili_entry(1)])},
+            defaults={"subtitle": reach_error("NOT_FOUND", "这个视频没有字幕")},
+        )
 
         completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
 
@@ -471,6 +491,129 @@ class PusherTest(unittest.TestCase):
         self.assertIn("unknown_keyword_id", failure["error"])
         self.assertIn("已入库 0 条", failure["error"])
         self.assertIn("unknown_keyword_id", completed.stderr)
+
+    def test_subtitle_is_pushed_after_base_item_with_same_identity(self):
+        keyword = bili_keyword(11, tag_id=3, term="字幕关键词")
+        self.start_server([make_config([keyword])])
+        video_url = "https://www.bilibili.com/video/BV1"
+        reach = self.make_reach(
+            {
+                "search:字幕关键词": reach_ok([bili_entry(1)]),
+                f"subtitle:{video_url}": reach_ok([{"text": "这是字幕正文"}]),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 成功", summary)
+        self.assertIn("字幕 1", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        # 两段式：先推不带字幕的基础条目，再用同一身份推一次带字幕的更新。
+        self.assertEqual(len(self.server.ingest_requests), 2)
+        base = self.server.ingest_requests[0]
+        self.assertEqual(base["source"], "bilibili")
+        self.assertEqual(len(base["items"]), 1)
+        self.assertNotIn("transcript", base["items"][0])
+
+        updated = self.server.ingest_requests[1]["items"]
+        self.assertEqual(len(updated), 1)
+        self.assertEqual(updated[0]["transcript"], "这是字幕正文")
+        for field in ("url", "externalId", "tagIds", "keywordId"):
+            self.assertEqual(updated[0][field], base["items"][0][field])
+
+        self.assertEqual(
+            [call[:3] for call in reach.calls()],
+            [
+                ["bilibili", "search", "字幕关键词"],
+                ["bilibili", "subtitle", video_url],
+            ],
+        )
+
+    def test_video_without_subtitles_is_a_normal_result(self):
+        keyword = bili_keyword(12, tag_id=3, term="无字幕关键词")
+        self.start_server([make_config([keyword])])
+        video_url = "https://www.bilibili.com/video/BV1"
+        reach = self.make_reach(
+            {
+                "search:无字幕关键词": reach_ok([bili_entry(1)]),
+                f"subtitle:{video_url}": reach_error("NOT_FOUND", "该视频没有字幕"),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 成功", summary)
+        self.assertIn("字幕 0", summary)
+        # 没字幕是正常结果：只推基础条目，不追加更新，也不上报失败。
+        self.assertEqual(self.server.failure_requests, [])
+        self.assertEqual(len(self.server.ingest_requests), 1)
+        base_item = self.server.ingest_requests[0]["items"][0]
+        self.assertEqual(base_item["url"], video_url)
+        self.assertEqual(base_item["externalId"], "BV1")
+        self.assertNotIn("transcript", base_item)
+        self.assertIn(["bilibili", "subtitle", video_url], [call[:3] for call in reach.calls()])
+
+    def test_subtitle_error_keeps_base_items_and_still_pushes_other_updates(self):
+        keyword = bili_keyword(13, tag_id=3, term="字幕混合关键词")
+        self.start_server([make_config([keyword])])
+        good_url = "https://www.bilibili.com/video/BV2"
+        reach = self.make_reach(
+            {
+                "search:字幕混合关键词": reach_ok([bili_entry(1), bili_entry(2)]),
+                "subtitle:https://www.bilibili.com/video/BV1": reach_error("TIMEOUT", "字幕接口超时"),
+                f"subtitle:{good_url}": reach_ok([{"text": "第二条视频的字幕"}]),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 失败", summary)
+        self.assertIn("字幕 1", summary)
+        # 基础条目必须全部先入库，硬错误不能把它们丢掉。
+        self.assertEqual(len(self.server.ingest_requests), 2)
+        base_items = self.server.ingest_requests[0]["items"]
+        self.assertEqual([item["externalId"] for item in base_items], ["BV1", "BV2"])
+        # 出错的那条不更新，但另一条成功的字幕照常更新。
+        updates = self.server.ingest_requests[1]["items"]
+        self.assertEqual([item["externalId"] for item in updates], ["BV2"])
+        self.assertEqual(updates[0]["transcript"], "第二条视频的字幕")
+        failure = self.server.failure_requests[0]
+        self.assertEqual(failure["source"], "bilibili")
+        self.assertIn("TIMEOUT", failure["error"])
+        self.assertIn("字幕接口超时", failure["error"])
+        self.assertIn("已入库 2 条", failure["error"])
+        self.assertIn("TIMEOUT", completed.stderr)
+
+    def test_duplicate_video_urls_fetch_and_update_subtitles_once(self):
+        keywords = [
+            bili_keyword(1, tag_id=1, term="关键词甲"),
+            bili_keyword(2, tag_id=2, term="关键词乙"),
+        ]
+        self.start_server([make_config(keywords)])
+        video_url = "https://www.bilibili.com/video/BV1"
+        reach = self.make_reach(
+            {
+                "search:关键词甲": reach_ok([bili_entry(1)]),
+                "search:关键词乙": reach_ok([bili_entry(1)]),
+                f"subtitle:{video_url}": reach_ok([{"text": "只看一次的字幕"}]),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 成功", summary)
+        self.assertIn("字幕 1", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        # 两个关键词各找到同一条视频：基础条目两条都推，字幕只取一次、只更新一次。
+        self.assertEqual(len(self.server.ingest_requests), 2)
+        self.assertEqual(len(self.server.ingest_requests[0]["items"]), 2)
+        self.assertEqual(len(self.server.ingest_requests[1]["items"]), 1)
+        subtitle_calls = [call[:3] for call in reach.calls() if call[1] == "subtitle"]
+        self.assertEqual(subtitle_calls, [["bilibili", "subtitle", video_url]])
 
     def test_config_fetch_failure_exits_1_without_collection(self):
         self.start_server([make_config([])], token="server-token")
@@ -489,7 +632,7 @@ class PusherTest(unittest.TestCase):
 
     def test_settings_precedence_env_then_dotenv_then_sources_json(self):
         self.start_server([make_config([bili_keyword(1, term="herdr")])])
-        reach = self.make_reach({"herdr": reach_ok([])})
+        reach = self.make_reach({"search:herdr": reach_ok([])})
 
         repo = self.tmp / "repo"
         (repo / "pusher").mkdir(parents=True)

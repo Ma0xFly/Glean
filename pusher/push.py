@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Glean 采集脚本：取配置、按信源采集、分批入库、上报结果。
 
-#10 只实现 B站搜索。#11 字幕和 #12 X 复用这里的信源注册表和推送流程扩展。
+B站 分两段推送：先推不带字幕的基础条目，再取字幕用同样的 url/externalId 补推。
+#12 X 复用这里的信源注册表和推送流程扩展。
 只用标准库，方便直接在本机用 python3 运行。
 """
 
@@ -48,6 +49,19 @@ SOURCE_NAMES = {"bilibili": "B站", "x": "X"}
 
 class SettingsError(Exception):
     """本地配置（.env / sources.json）不可用，属于整轮无法开始的错误。"""
+
+
+class AgentReachError(RuntimeError):
+    """Agent-Reach 以 ok:false 返回的结构化错误。
+
+    字幕需要用 code 区分「没有字幕」（NOT_FOUND，正常结果）和其它真错误；
+    不能让调用方去匹配错误文本。
+    """
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        self.message = message
+        super().__init__(f"Agent-Reach 返回 {code}：{message or '未知错误'}")
 
 
 class HttpError(Exception):
@@ -297,7 +311,7 @@ def run_agent_reach(bin_path: str, args: list[str]) -> dict:
             code, message = "UNKNOWN", str(error)
         else:
             code, message = "UNKNOWN", _preview(completed.stderr)
-        raise RuntimeError(f"Agent-Reach 返回 {code}：{message or '未知错误'}")
+        raise AgentReachError(code, message)
     return envelope
 
 
@@ -388,6 +402,23 @@ def fetch_bilibili_keyword(keyword: dict, settings: Settings) -> tuple[list[dict
     return items, problems
 
 
+def fetch_bilibili_transcript(url: str, settings: Settings) -> str | None:
+    """取一条 B站 视频的字幕；没有字幕返回 None，其它异常交给调用方记为失败。"""
+    try:
+        envelope = run_agent_reach(settings.agent_reach_bin, ["bilibili", "subtitle", url])
+    except AgentReachError as exc:
+        if exc.code == "NOT_FOUND":
+            return None
+        raise
+    items = envelope.get("items")
+    if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+        raise RuntimeError("Agent-Reach 字幕响应缺少 items 数组")
+    text = items[0].get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise RuntimeError("Agent-Reach 字幕响应缺少 text")
+    return text
+
+
 def collect_bilibili(keywords: list[dict], settings: Settings) -> tuple[list[dict], list[str]]:
     items: list[dict] = []
     errors: list[str] = []
@@ -411,14 +442,23 @@ def collect_bilibili(keywords: list[dict], settings: Settings) -> tuple[list[dic
 # 信源采集器注册表：#12 增加 X 时在这里登记，推送、重试和失败上报都能复用。
 SOURCE_COLLECTORS = {"bilibili": collect_bilibili}
 
+# 字幕只在支持的信源上取；X 没有字幕概念，不在这里登记。
+TRANSCRIPT_FETCHERS = {"bilibili": fetch_bilibili_transcript}
 
-def absorb_ingest_response(response: object, stats: SourceStats) -> None:
+
+def absorb_ingest_response(response: object, stats: SourceStats | None = None) -> None:
+    """校验入库响应并把计数累加进 stats；stats 为空时只校验（字幕更新用）。"""
     if not isinstance(response, dict) or response.get("ok") is not True:
         raise RuntimeError(f"入库接口返回异常：{_preview(response)}")
+    counts: dict[str, int] = {}
     for key in ("inserted", "updated", "unchanged", "invalid"):
         value = response.get(key, 0)
         if not _is_int(value) or value < 0:
             raise RuntimeError(f"入库接口返回的 {key} 不合法：{value!r}")
+        counts[key] = value
+    if stats is None:
+        return
+    for key, value in counts.items():
         setattr(stats, key, getattr(stats, key) + value)
 
 
@@ -460,17 +500,25 @@ def push_source(
     stats: SourceStats,
     config: dict,
     settings: Settings,
+    count_stats: bool = True,
 ) -> None:
+    """把条目分批推给服务端。
+
+    count_stats=False 用于字幕更新：同一条目第二次推送不能被算成新增，
+    否则失败上报里的「已入库」会重复计数。
+    """
+    counts_into = stats if count_stats else None
     if not items:
         # 成功但没有条目也要推空批，让服务端留下本轮 0 条的运行记录；
         # 失败信源不推空批，避免成功记录盖住后面的失败上报。
         if stats.errors:
             return
         response = post_ingest(source, [], settings)
-        absorb_ingest_response(response, stats)
+        absorb_ingest_response(response, counts_into)
         return
 
     refreshed = False
+    invalid_before = stats.invalid
     try:
         for start in range(0, len(items), INGEST_MAX_ITEMS):
             batch = items[start : start + INGEST_MAX_ITEMS]
@@ -484,10 +532,11 @@ def push_source(
                 new_config = fetch_config(settings)
                 remap_tag_ids(items, new_config)
                 response = post_ingest(source, batch, settings)
-            absorb_ingest_response(response, stats)
+            absorb_ingest_response(response, counts_into)
     finally:
-        if stats.invalid:
-            message = f"服务端判为无效 {stats.invalid} 条"
+        new_invalid = stats.invalid - invalid_before
+        if new_invalid:
+            message = f"服务端判为无效 {new_invalid} 条"
             log_error(message)
             stats.errors.append(message)
 
@@ -517,6 +566,43 @@ def report_source_failure(source: str, stats: SourceStats, settings: Settings) -
         log_error(f"上报 {source} 失败状态返回异常：{_preview(response)}")
 
 
+def fetch_transcript_updates(
+    source: str,
+    items: list[dict],
+    stats: SourceStats,
+    settings: Settings,
+) -> list[dict]:
+    """按网址去重取字幕，返回带 transcript 的条目副本。
+
+    同一条视频被多个关键词找到时只取一次字幕；没有字幕是正常结果，不记错误。
+    任何字幕失败只记录并继续，不能影响已经成功推出的基础条目。
+    """
+    fetcher = TRANSCRIPT_FETCHERS.get(source)
+    if fetcher is None:
+        return []
+    updates: list[dict] = []
+    seen_urls: set[str] = set()
+    for item in items:
+        url = item.get("url")
+        if not isinstance(url, str) or not url or url in seen_urls:
+            continue
+        seen_urls.add(url)
+        try:
+            transcript = fetcher(url, settings)
+        except Exception as exc:
+            message = f"字幕 {url}：{exc}"
+            log_error(message)
+            stats.errors.append(message)
+            continue
+        if transcript is None:
+            continue
+        update = dict(item)
+        update["transcript"] = transcript
+        updates.append(update)
+        stats.transcripts += 1
+    return updates
+
+
 def run_source(source: str, keywords: list[dict], config: dict, settings: Settings) -> SourceStats:
     stats = SourceStats(source=source)
     try:
@@ -535,8 +621,16 @@ def run_source(source: str, keywords: list[dict], config: dict, settings: Settin
         log_error(message)
         stats.errors.append(message)
 
-    # #11 字幕扩展点：基础条目推送成功后，在这里取字幕并按 URL 再推一次；
-    # 字幕错误追加到 stats.errors，下面的失败上报会一并带走。
+    # 两段式：基础条目先入库，再用同样的 url/externalId 加 transcript 推一次，
+    # 服务端按更新处理。字幕出错也先推完已取到的字幕，再统一上报失败。
+    updates = fetch_transcript_updates(source, items, stats, settings)
+    if updates:
+        try:
+            push_source(source, updates, stats, config, settings, count_stats=False)
+        except Exception as exc:
+            message = f"字幕推送失败：{exc}"
+            log_error(message)
+            stats.errors.append(message)
 
     if stats.errors:
         report_source_failure(source, stats, settings)
