@@ -489,6 +489,33 @@ test("重判纠正历史状态：有 👍 的 out_of_range 变回空原因，有
   );
 });
 
+test("内容变了的条目重新入库时，有反馈的位置仍由反馈决定", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicId = await createTopic(server, "主题");
+  const tagId = await createTag(server, topicId, "标签");
+  await saveLimit(server, tagId, "bilibili", 1000, null);
+  const url = `https://example.com/${randomUUID()}`;
+  const first = await push(server, "bilibili", [
+    item({ title: "会被救回的条目", url, engagement: { favorite: 500 }, tagIds: [tagId] }),
+  ]);
+  const itemId = pushedId(first, 0);
+  assert.equal((await itemDetail(server, itemId)).rejectionReason, "out_of_range");
+
+  await feedback(server, itemId, "up");
+  assert.equal((await itemDetail(server, itemId)).rejectionReason, null);
+
+  // 内容变了才算 updated；入库重判仍会跑数字筛选，但反馈决定位置，不能再写回 out_of_range。
+  const updated = await push(server, "bilibili", [
+    item({ title: "改过标题的条目", url, engagement: { favorite: 500 }, tagIds: [tagId] }),
+  ]);
+  assert.equal(updated.updated, 1);
+  assert.equal((await itemDetail(server, itemId)).title, "改过标题的条目");
+  assert.equal((await itemDetail(server, itemId)).rejectionReason, null);
+  assert.deepEqual(await likedTitles(server), ["改过标题的条目"]);
+});
+
 test("下限为空不做数字筛选、上限也不生效；多标签里有一个下限为空就放行", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
