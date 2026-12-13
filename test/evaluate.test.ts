@@ -9,10 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { runEvaluation } from "../scripts/evaluate.ts";
 import { openDatabase } from "../src/server/db.ts";
-import {
-  readModelSettings,
-  updateModelSettings,
-} from "../src/server/model-settings.ts";
+import { startTestServer, type TestServer } from "./helpers.ts";
 
 const NOW_MS = Date.parse("2026-12-14T00:00:00Z");
 const FIRST_SEEN = "2026-01-01T00:00:00.000Z";
@@ -21,11 +18,15 @@ const FIRST_SEEN = "2026-01-01T00:00:00.000Z";
 /* 临时数据库                                                                */
 /* ------------------------------------------------------------------------- */
 
+const ROTATING_SOURCES = ["bilibili", "x", "wechat"] as const;
+type SeedSource = (typeof ROTATING_SOURCES)[number];
+
 interface SeedItem {
   title: string;
   publishedAt: string | null;
   verdict: "up" | "down";
   split: "development" | "holdout";
+  source?: SeedSource;
 }
 
 interface SeededDatabase {
@@ -47,18 +48,25 @@ function seedDatabase(items: readonly SeedItem[], holdoutCount?: number): Seeded
   const insertItem = db.prepare(
     `INSERT INTO items
        (source, collection_method, url, url_normalized, title, content_hash, published_at, first_seen_at)
-     VALUES ('bilibili', 'keyword', ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, 'keyword', ?, ?, ?, ?, ?, ?)`,
   );
   const insertFeedback = db.prepare("INSERT INTO feedback (item_id, verdict) VALUES (?, ?)");
   const insertAssignment = db.prepare("INSERT INTO label_assignments (feedback_id, split) VALUES (?, ?)");
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     const id = `https://example.com/${randomUUID()}`;
-    const inserted = insertItem.run(id, id, item.title, randomUUID(), item.publishedAt, FIRST_SEEN);
+    // 默认轮换三个必需信源；需要验证缺源时由用例显式指定 source。
+    const source = item.source ?? ROTATING_SOURCES[index % ROTATING_SOURCES.length]!;
+    const inserted = insertItem.run(source, id, id, item.title, randomUUID(), item.publishedAt, FIRST_SEEN);
     const itemId = Number(inserted.lastInsertRowid);
     const feedback = insertFeedback.run(itemId, item.verdict);
     insertAssignment.run(Number(feedback.lastInsertRowid), item.split);
   }
-  if (holdoutCount !== undefined) updateModelSettings(db, { holdoutEvaluationCount: holdoutCount });
+  if (holdoutCount !== undefined) {
+    db.prepare(
+      `INSERT INTO settings (key, value) VALUES ('holdout_evaluation_count', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    ).run(String(holdoutCount));
+  }
   db.close();
   return {
     dbPath,
@@ -78,7 +86,10 @@ function emptyDatabasePath(): { dbPath: string; cleanup(): void } {
 function readHoldoutCount(dbPath: string): number {
   const db = openDatabase(dbPath);
   try {
-    return readModelSettings(db).holdoutEvaluationCount;
+    const row = db
+      .prepare("SELECT value FROM settings WHERE key = 'holdout_evaluation_count'")
+      .get() as { value: string } | undefined;
+    return row ? Number(row.value) : 0;
   } finally {
     db.close();
   }
@@ -617,5 +628,241 @@ test("开发集 59、留出集 40 时 development 也拒绝，不调用模型也
   assert.match(text, /留出集 40\/100，还差 60 条/);
   assert.equal(gateway.screeningRequests.length, 0);
   assert.equal(gateway.chatRequests.length, 0);
+  assert.equal(readHoldoutCount(seeded.dbPath), 0);
+});
+
+/* ------------------------------------------------------------------------- */
+/* 11. 三个信源                                                              */
+/* ------------------------------------------------------------------------- */
+
+test("标注样本只有 B站时拒绝运行，不调用模型也不增加计数", async (t) => {
+  const gateway = await startGateway({
+    screening: (body) => screeningResponse(body, 0.1),
+    chat: () => chatResponse(3, 3),
+  });
+  t.after(() => gateway.close());
+  const allBilibili = [
+    ...makeItems(50, "development", "DEV", () => "up", () => "2026-12-01T00:00:00Z"),
+    ...makeItems(100, "holdout", "HOLD", () => "down", () => "2026-12-01T00:00:00Z"),
+  ].map((item) => ({ ...item, source: "bilibili" as const }));
+  const seeded = seedDatabase(allBilibili);
+  t.after(seeded.cleanup);
+
+  for (const split of ["development", "holdout"] as const) {
+    const result = await runEvaluation({
+      split,
+      dbPath: seeded.dbPath,
+      baseUrl: gateway.baseUrl,
+      screeningModel: MODELS.screening,
+      scoringModel: MODELS.scoring,
+      candidateModels: [MODELS.screening],
+      nowMs: NOW_MS,
+    });
+    assert.equal(result.exitCode, 2);
+    assert.match(
+      result.lines.join("\n"),
+      /拒绝运行：标注样本缺少信源：X、公众号（B站、X、公众号各至少 1 条）。/,
+    );
+  }
+
+  assert.equal(gateway.screeningRequests.length, 0);
+  assert.equal(gateway.chatRequests.length, 0);
+  assert.equal(readHoldoutCount(seeded.dbPath), 0);
+});
+
+/* ------------------------------------------------------------------------- */
+/* 12. 候选模型隔离                                                          */
+/* ------------------------------------------------------------------------- */
+
+test("候选模型只写 candidate：不改条目状态，读层仍用线上初筛，重跑复用", async (t) => {
+  const gateway = await startGateway({
+    screening: (body) => {
+      if (body.model === "candidate-model") {
+        const choice = topicChoice(body) ?? "none";
+        return {
+          answers: {
+            is_ad: { noul: 0.95 },
+            has_actionable_steps: { noul: 0.1 },
+            topic: { choice, probabilities: { [choice]: 0.95, none: 0.05 }, confidence: 0.9 },
+          },
+        };
+      }
+      // 线上模型除预置好的那条外都失败，让候选结果成为唯一的“最新初筛”。
+      return { answers: {} };
+    },
+    chat: () => chatResponse(3, 3),
+  });
+  t.after(() => gateway.close());
+  const seeded = seedDatabase([
+    ...DEVELOPMENT_ITEMS,
+    ...makeItems(100, "holdout", "HOLD", () => "down", () => "2026-06-01T00:00:00Z"),
+  ]);
+  let server: TestServer | undefined;
+  t.after(async () => {
+    await server?.close();
+    seeded.cleanup();
+  });
+
+  // 预先给 AD-1 一条线上初筛：身份和线上模型完全一致，评测不会再调用它。
+  const seedDb = openDatabase(seeded.dbPath);
+  const seededItem = seedDb.prepare("SELECT id, content_hash FROM items WHERE title = 'AD-1'").get() as {
+    id: number;
+    content_hash: string;
+  };
+  seedDb
+    .prepare(
+      `INSERT INTO model_screenings
+         (item_id, content_hash, is_ad, has_actionable_steps, topic_id, topic_probabilities,
+          topic_confidence, prompt_version, interest_profiles_version, model, judged_at, purpose)
+       VALUES (?, ?, 0.05, 0.2, 1, ?, 0.9, 1, '1:1', ?, '2026-01-01T00:00:00.000Z', 'production')`,
+    )
+    .run(seededItem.id, seededItem.content_hash, JSON.stringify({ "topic:1": 0.9, none: 0.1 }), MODELS.screening);
+  seedDb.close();
+
+  const options = {
+    split: "development" as const,
+    dbPath: seeded.dbPath,
+    baseUrl: gateway.baseUrl,
+    screeningModel: MODELS.screening,
+    scoringModel: MODELS.scoring,
+    candidateModels: ["candidate-model"],
+    nowMs: NOW_MS,
+  };
+  const first = await runEvaluation(options);
+  assert.equal(first.exitCode, 2);
+  assert.match(first.lines.join("\n"), /缺少初筛结果/);
+
+  const db = openDatabase(seeded.dbPath);
+  try {
+    const purposes = (
+      db
+        .prepare("SELECT purpose, COUNT(*) AS count FROM model_screenings GROUP BY purpose ORDER BY purpose")
+        .all() as { purpose: string; count: number }[]
+    ).map((row) => ({ purpose: row.purpose, count: row.count }));
+    assert.deepEqual(purposes, [
+      { purpose: "candidate", count: 59 },
+      { purpose: "production", count: 1 },
+    ]);
+    const seededStatus = db.prepare("SELECT model_status FROM items WHERE id = ?").get(seededItem.id) as {
+      model_status: string;
+    };
+    const otherStatus = db.prepare("SELECT model_status FROM items WHERE title = 'AD-2'").get() as {
+      model_status: string;
+    };
+    assert.equal(seededStatus.model_status, "done");
+    assert.equal(otherStatus.model_status, "pending");
+    // 去掉样本反馈，让这条回到新料；如果读层误用了候选模型的广告结论，它会被排除。
+    db.prepare("DELETE FROM feedback WHERE item_id = ?").run(seededItem.id);
+  } finally {
+    db.close();
+  }
+
+  server = await startTestServer({ dbPath: seeded.dbPath });
+  const detailResponse = await fetch(`${server.baseUrl}/api/items/${seededItem.id}`);
+  assert.equal(detailResponse.status, 200);
+  const detail = (await detailResponse.json()) as {
+    item: { screening: { isAd: number; model: string } | null };
+  };
+  assert.equal(detail.item.screening?.model, MODELS.screening);
+  assert.equal(detail.item.screening?.isAd, 0.05);
+
+  const feedResponse = await fetch(`${server.baseUrl}/api/feed`);
+  const feed = (await feedResponse.json()) as { items: { id: number }[] };
+  assert.ok(feed.items.some((entry) => entry.id === seededItem.id));
+
+  const candidateCalls = () => gateway.screeningRequests.filter((request) => request.model === "candidate-model").length;
+  assert.equal(candidateCalls(), 59);
+  const second = await runEvaluation(options);
+  assert.equal(second.exitCode, 2);
+  assert.equal(candidateCalls(), 59);
+  assert.equal(readHoldoutCount(seeded.dbPath), 0);
+});
+
+/* ------------------------------------------------------------------------- */
+/* 13. 打分提示词版本（原 model.test 的直接 scoreItem 用例）                  */
+/* ------------------------------------------------------------------------- */
+
+test("开发集重跑：只有打分提示词版本变化才新增 chat 调用", async (t) => {
+  const gateway = await startGateway(developmentGateway());
+  const seeded = seedDatabase([
+    ...DEVELOPMENT_ITEMS,
+    ...makeItems(100, "holdout", "HOLD", () => "down", () => "2026-06-01T00:00:00Z"),
+  ]);
+  let server: TestServer | undefined;
+  t.after(async () => {
+    await server?.close();
+    await gateway.close();
+    seeded.cleanup();
+  });
+
+  const options = {
+    split: "development" as const,
+    dbPath: seeded.dbPath,
+    baseUrl: gateway.baseUrl,
+    screeningModel: MODELS.screening,
+    scoringModel: MODELS.scoring,
+    candidateModels: [MODELS.screening],
+    nowMs: NOW_MS,
+  };
+  const first = await runEvaluation(options);
+  assert.equal(first.exitCode, 0);
+  const firstScreening = gateway.screeningRequests.length;
+  const firstChat = gateway.chatRequests.length;
+  assert.equal(firstScreening, 59);
+  assert.equal(firstChat, 59);
+
+  // 候选与线上模型同身份：候选先写一行，线上调用把它升级为 production，没有第二次请求。
+  const firstDb = openDatabase(seeded.dbPath);
+  try {
+    const purposes = (
+      firstDb
+        .prepare("SELECT purpose, COUNT(*) AS count FROM model_screenings GROUP BY purpose")
+        .all() as { purpose: string; count: number }[]
+    ).map((row) => ({ purpose: row.purpose, count: row.count }));
+    assert.deepEqual(purposes, [{ purpose: "production", count: 59 }]);
+  } finally {
+    firstDb.close();
+  }
+
+  server = await startTestServer({ dbPath: seeded.dbPath });
+  const putResponse = await fetch(`${server.baseUrl}/api/admin/model-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scoringPrompt: "新的打分提示词：只输出 JSON。" }),
+  });
+  assert.equal(putResponse.status, 200);
+  const settings = (await putResponse.json()) as { scoringPromptVersion: number };
+  assert.equal(settings.scoringPromptVersion, 2);
+
+  const second = await runEvaluation(options);
+  assert.equal(second.exitCode, 0);
+  // 初筛身份没变，不重复调用；打分完整身份变了，59 条全部重打分。
+  assert.equal(gateway.screeningRequests.length, firstScreening);
+  assert.equal(gateway.chatRequests.length, firstChat * 2);
+  assert.match(gateway.chatRequests[firstChat]!.messages[0]!.content, /新的打分提示词/);
+
+  const db = openDatabase(seeded.dbPath);
+  try {
+    const versions = db
+      .prepare(
+        `SELECT prompt_version, COUNT(*) AS count FROM model_judgments
+         GROUP BY prompt_version ORDER BY prompt_version`,
+      )
+      .all() as { prompt_version: number; count: number }[];
+    assert.deepEqual(
+      versions.map((row) => ({ prompt_version: row.prompt_version, count: row.count })),
+      [
+        { prompt_version: 1, count: 59 },
+        { prompt_version: 2, count: 59 },
+      ],
+    );
+  } finally {
+    db.close();
+  }
+
+  const third = await runEvaluation(options);
+  assert.equal(third.exitCode, 0);
+  assert.equal(gateway.screeningRequests.length, firstScreening);
+  assert.equal(gateway.chatRequests.length, firstChat * 2);
   assert.equal(readHoldoutCount(seeded.dbPath), 0);
 });

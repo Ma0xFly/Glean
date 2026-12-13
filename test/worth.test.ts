@@ -5,7 +5,6 @@ import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { ModelRunnerOptions } from "../src/server/model.ts";
-import { readModelSettings } from "../src/server/model-settings.ts";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "worth-test-token";
@@ -593,8 +592,9 @@ test("模型设置接口校验越界值、权重和、空提示词并返回 {err
   assert.equal(valid.body.fitMin, 3);
   assert.equal(valid.body.actionableMin, 2);
 
-  // 后台页面 loader 走同一个读取函数，保存后重新读库就是新值。
-  const loaded = withDb(server, (db) => readModelSettings(db));
-  assert.equal(loaded.fitMin, 3);
-  assert.equal(loaded.actionableMin, 2);
+  // 后台页面 loader 走同一个读取函数，保存后经同一接口读回就是新值。
+  const loaded = await requestJson<Record<string, unknown>>(`${server.baseUrl}/api/admin/model-settings`);
+  assert.equal(loaded.status, 200);
+  assert.equal(loaded.body.fitMin, 3);
+  assert.equal(loaded.body.actionableMin, 2);
 });

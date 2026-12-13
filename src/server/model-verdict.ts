@@ -98,7 +98,7 @@ function parseProbabilities(value: string): Record<string, number> {
 }
 
 /** 概率展示保留两位小数，去掉尾随的 0；0.93 → "0.93"，0.9 → "0.9"。 */
-function probabilityText(value: number): string {
+export function probabilityText(value: number): string {
   return String(Math.round(value * 100) / 100);
 }
 
@@ -176,8 +176,9 @@ function placeholders(count: number): string {
 }
 
 /**
- * 批量读：每个条目只取「最新且 content_hash 与条目当前值一致」的初筛，
- * 以及该初筛主题下同内容哈希的最近一次打分。历史版本只用于审计，不参与当前判断。
+ * 批量读：每个条目只取「最新且 content_hash 与条目当前值一致」的线上初筛，
+ * 以及该初筛主题下同内容哈希的最近一次打分。历史版本和评测候选模型只用于审计，
+ * 不参与线上判断。
  */
 export function readModelVerdicts(
   db: DatabaseSync,
@@ -203,9 +204,11 @@ export function readModelVerdicts(
        JOIN items i ON i.id = s.item_id AND s.content_hash = i.content_hash
        LEFT JOIN topics t ON t.id = s.topic_id
        WHERE s.item_id IN (${inClause})
+         AND s.purpose = 'production'
          AND s.id = (
            SELECT s2.id FROM model_screenings s2
            WHERE s2.item_id = s.item_id AND s2.content_hash = i.content_hash
+             AND s2.purpose = 'production'
            ORDER BY s2.judged_at DESC, s2.id DESC
            LIMIT 1
          )`,

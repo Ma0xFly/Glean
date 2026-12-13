@@ -10,10 +10,14 @@ export function FeedbackForm({
   itemId,
   upTitle = "离开新料，进入值得读",
   downTitle = "离开新料，归入落选列表",
+  upLabel = "👍 有用",
+  downLabel = "👎 没用",
 }: {
   itemId: number;
   upTitle?: string;
   downTitle?: string;
+  upLabel?: string;
+  downLabel?: string;
 }) {
   return (
     <details className="mt-2">
@@ -31,10 +35,10 @@ export function FeedbackForm({
           className="h-8 min-w-[140px] flex-1 rounded-full bg-surface px-3 text-[12.5px] text-ink ring-1 ring-line-strong outline-none transition-shadow placeholder:text-ink-4 focus:ring-2 focus:ring-accent"
         />
         <button type="submit" name="verdict" value="up" className={quietButtonClass} title={upTitle}>
-          👍 有用
+          {upLabel}
         </button>
         <button type="submit" name="verdict" value="down" className={quietButtonClass} title={downTitle}>
-          👎 没用
+          {downLabel}
         </button>
       </Form>
     </details>

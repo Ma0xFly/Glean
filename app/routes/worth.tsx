@@ -144,7 +144,7 @@ export default function Worth() {
           footer={(item) => (
             <FeedbackForm
               itemId={item.id}
-              upTitle="保留在值得读"
+              upTitle="留在值得读"
               downTitle="离开值得读，归入落选列表"
             />
           )}
