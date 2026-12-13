@@ -41,6 +41,11 @@ export interface FeedItem {
   summary: string | null;
   engagement: Record<string, unknown> | null;
   tags: FeedTag[];
+  /** 归属主题：有初筛取初筛结果，否则取标签里最小的主题；都没有时为 null。 */
+  topicId: number | null;
+  topicName: string | null;
+  /** 排序分；没有打分时为 0。 */
+  score: number;
 }
 
 export interface FeedFeedback {
@@ -51,7 +56,8 @@ export interface FeedFeedback {
 
 /** 值得读的条目和反馈一起返回，列表页不必逐条再请求详情。 */
 export interface LikedFeedItem extends FeedItem {
-  feedback: FeedFeedback;
+  /** 达标的条目可以没有反馈，排序分已经过线；只有 👍 才带反馈对象。 */
+  feedback: FeedFeedback | null;
 }
 
 export interface FeedItemDetail extends FeedItem {
@@ -64,9 +70,11 @@ export interface FeedItemDetail extends FeedItem {
   screening: ModelScreening | null;
   /** 初筛主题下同内容哈希的最近一次打分。 */
   judgment: ModelJudgment | null;
-  /** 初筛落选（广告概率达到当前阈值，或没有主题）；模板会把原因放进 rejectionDetail。 */
+  /** 初筛/打分落选（广告、没有主题或低于达标线）；模板会把原因放进 rejectionDetail。 */
   modelRejected: boolean;
   rejectionDetail: string | null;
+  /** 当前达标线及本条是否达标；修改设置后立即反映在这里。 */
+  threshold: { isAdMax: number; fitMin: number; actionableMin: number; passed: boolean };
 }
 
 export interface FeedTopic {
@@ -118,9 +126,9 @@ interface FeedbackRow {
 }
 
 interface LikedRow extends FeedRow {
-  feedback_verdict: "up";
+  feedback_verdict: "up" | "down" | null;
   feedback_reason: string | null;
-  feedback_created_at: string;
+  feedback_created_at: string | null;
 }
 
 interface RejectedRow extends FeedRow {
@@ -131,10 +139,11 @@ const ITEM_COLUMNS = `i.id, i.source, i.collection_method, i.search_term, i.coll
   i.url, i.title, i.author, i.published_at, i.summary, i.content, i.transcript, i.engagement, i.rejection_reason`;
 
 /**
- * 最新初筛（按内容哈希匹配）是否落选。带一个 threshold_is_ad_max 参数。
- * 只看最新一行，避免旧提示词版本误伤刚用新提示词重筛通过的条目。
+ * 最新初筛（按内容哈希匹配）是否没有通过：广告概率达到阈值、没有主题，
+ * 或该初筛主题下最新一次打分低于当前达标线。占位符依次是 isAdMax、fitMin、actionableMin。
+ * 只看最新一行初筛和最新一次打分，避免旧提示词版本误伤刚重判的条目。
  */
-function latestScreeningRejectedExpression(): string {
+function modelRejectedExpression(): string {
   return `EXISTS (
     SELECT 1 FROM model_screenings s
     WHERE s.id = (
@@ -143,8 +152,73 @@ function latestScreeningRejectedExpression(): string {
       ORDER BY s2.judged_at DESC, s2.id DESC
       LIMIT 1
     )
-      AND (s.is_ad >= ? OR s.topic_id IS NULL)
+      AND (
+        s.is_ad >= ? OR s.topic_id IS NULL OR EXISTS (
+          SELECT 1 FROM model_judgments j
+          WHERE j.item_id = i.id AND j.topic_id = s.topic_id AND j.content_hash = i.content_hash
+            AND j.id = (
+              SELECT j2.id FROM model_judgments j2
+              WHERE j2.item_id = i.id AND j2.topic_id = s.topic_id AND j2.content_hash = i.content_hash
+              ORDER BY j2.judged_at DESC, j2.id DESC
+              LIMIT 1
+            )
+            AND (j.interest_fit < ? OR j.actionability < ?)
+        )
+      )
   )`;
+}
+
+/**
+ * 达标 = 初筛存在且通过、有主题，并且该主题下最新打分两项都过线。
+ * 占位符依次是 isAdMax、fitMin、actionableMin，和 modelRejectedExpression 一致。
+ */
+function thresholdPassedExpression(): string {
+  return `EXISTS (
+    SELECT 1 FROM model_screenings s
+    WHERE s.id = (
+      SELECT s2.id FROM model_screenings s2
+      WHERE s2.item_id = i.id AND s2.content_hash = i.content_hash
+      ORDER BY s2.judged_at DESC, s2.id DESC
+      LIMIT 1
+    )
+      AND s.is_ad < ? AND s.topic_id IS NOT NULL
+      AND EXISTS (
+        SELECT 1 FROM model_judgments j
+        WHERE j.item_id = i.id AND j.topic_id = s.topic_id AND j.content_hash = i.content_hash
+          AND j.id = (
+            SELECT j2.id FROM model_judgments j2
+            WHERE j2.item_id = i.id AND j2.topic_id = s.topic_id AND j2.content_hash = i.content_hash
+            ORDER BY j2.judged_at DESC, j2.id DESC
+            LIMIT 1
+          )
+          AND j.interest_fit >= ? AND j.actionability >= ?
+      )
+  )`;
+}
+
+/**
+ * 主题归属：有初筛就认初筛结果（可能是 NULL＝都不属于，此时不退回标签）；
+ * 没有初筛时取标签里最小的主题 id；公众号没有标签时退回订阅作者归属。
+ * 主题筛选和列表展示共用这一条，保证同一条目不会在两个主题下各出现一次。
+ */
+function effectiveTopicIdExpression(): string {
+  return `CASE
+    WHEN EXISTS (
+      SELECT 1 FROM model_screenings s_eff
+      WHERE s_eff.item_id = i.id AND s_eff.content_hash = i.content_hash
+    ) THEN (
+      SELECT s_eff.topic_id FROM model_screenings s_eff
+      WHERE s_eff.item_id = i.id AND s_eff.content_hash = i.content_hash
+      ORDER BY s_eff.judged_at DESC, s_eff.id DESC
+      LIMIT 1
+    )
+    ELSE COALESCE(
+      (SELECT MIN(t_eff.topic_id) FROM item_tags it_eff JOIN tags t_eff ON t_eff.id = it_eff.tag_id WHERE it_eff.item_id = i.id),
+      CASE WHEN i.source = 'wechat' THEN (
+        SELECT MIN(w_eff.topic_id) FROM wechat_subscriptions w_eff WHERE w_eff.account_name = i.author
+      ) END
+    )
+  END`;
 }
 
 /**
@@ -156,10 +230,10 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
   const clauses = [
     "i.rejection_reason IS NULL",
     "NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id)",
-    // 模型还在排队或处理中的条目没有初筛行，照常留在新料里。
-    `NOT ${latestScreeningRejectedExpression()}`,
+    // 模型还在排队或处理中的条目没有初筛行，照常留在新料里；已有判断但未达标的离开新料。
+    `NOT ${modelRejectedExpression()}`,
   ];
-  const params: number[] = [settings.isAdMax];
+  const params: number[] = [settings.isAdMax, settings.fitMin, settings.actionableMin];
   pushFilterClauses(clauses, params, filter);
 
   const rows = db
@@ -175,16 +249,39 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
     db,
     rows.map((row) => row.id),
   );
-  return rows.map((row) => toFeedItem(row, tags.get(row.id) ?? []));
+  const verdicts = readModelVerdicts(
+    db,
+    rows.map((row) => row.id),
+  );
+  const topics = readEffectiveTopics(db, rows, verdicts, tags);
+  return rows.map((row) =>
+    toFeedItem(row, tags.get(row.id) ?? [], topics.get(row.id) ?? null, verdicts.get(row.id)?.score ?? 0),
+  );
+}
+
+/** 排序分降序；同分按发布时间新的在前，未知时间最后，再按 id 倒序稳定。 */
+function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
+  if (b.score !== a.score) return b.score - a.score;
+  const aTime = a.publishedAt ? Date.parse(a.publishedAt) : Number.NaN;
+  const bTime = b.publishedAt ? Date.parse(b.publishedAt) : Number.NaN;
+  const aKnown = Number.isFinite(aTime);
+  const bKnown = Number.isFinite(bTime);
+  if (aKnown !== bKnown) return aKnown ? -1 : 1;
+  if (aKnown && bKnown && bTime !== aTime) return bTime - aTime;
+  return b.id - a.id;
 }
 
 /**
- * 值得读取点过 👍 且未被淘汰的条目：被屏蔽、超出范围等条目应同时离开新料和值得读。
- * 排序和新料一致，筛选参数也复用同一套条件；反馈随条目一起返回，页面无需再逐条查详情。
+ * 值得读 = (达标 OR 有 👍) 且未被屏蔽/数字筛选/👎 淘汰。
+ * 排序按排序分，没有打分的 👍 条目 score=0 排在后面；反馈随条目一起返回，页面无需再查详情。
  */
-export function readLikedFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedItem[] {
-  const clauses = ["f.verdict = 'up'", "i.rejection_reason IS NULL"];
-  const params: number[] = [];
+export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedItem[] {
+  const settings = readModelSettings(db);
+  const clauses = [
+    "i.rejection_reason IS NULL",
+    `(f.verdict = 'up' OR ${thresholdPassedExpression()})`,
+  ];
+  const params: number[] = [settings.isAdMax, settings.fitMin, settings.actionableMin];
   pushFilterClauses(clauses, params, filter);
 
   const rows = db
@@ -192,9 +289,8 @@ export function readLikedFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
       `SELECT ${ITEM_COLUMNS},
          f.verdict AS feedback_verdict, f.reason AS feedback_reason, f.created_at AS feedback_created_at
        FROM items i
-       JOIN feedback f ON f.item_id = i.id
-       WHERE ${clauses.join(" AND ")}
-       ORDER BY (i.published_at IS NULL) ASC, i.published_at DESC, i.id DESC`,
+       LEFT JOIN feedback f ON f.item_id = i.id
+       WHERE ${clauses.join(" AND ")}`,
     )
     .all(...params) as unknown as LikedRow[];
 
@@ -202,35 +298,44 @@ export function readLikedFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
     db,
     rows.map((row) => row.id),
   );
-  return rows.map((row) => ({
-    ...toFeedItem(row, tags.get(row.id) ?? []),
-    feedback: { verdict: "up" as const, reason: row.feedback_reason, createdAt: row.feedback_created_at },
+  const verdicts = readModelVerdicts(
+    db,
+    rows.map((row) => row.id),
+  );
+  const topics = readEffectiveTopics(db, rows, verdicts, tags);
+  const items: LikedFeedItem[] = rows.map((row) => ({
+    ...toFeedItem(row, tags.get(row.id) ?? [], topics.get(row.id) ?? null, verdicts.get(row.id)?.score ?? 0),
+    feedback:
+      row.feedback_verdict === "up" && row.feedback_created_at !== null
+        ? { verdict: "up" as const, reason: row.feedback_reason, createdAt: row.feedback_created_at }
+        : null,
   }));
+  return items.sort(compareWorth);
 }
 
 /**
- * 落选列表：所有带 rejection_reason 的条目，排序和新料一致。
- * 原因、信源、主题、标签都是可选收窄条件，互不覆盖。
+ * 落选列表：带 rejection_reason 的条目，加上模型未达标且没有 👍 的条目。
+ * 排序和新料一致；原因、信源、主题、标签都是可选收窄条件，互不覆盖。
  */
 export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): RejectedFeedItem[] {
   const settings = readModelSettings(db);
-  const modelRejected = latestScreeningRejectedExpression();
+  const modelRejected = modelRejectedExpression();
   const noUpFeedback = "NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id AND f.verdict = 'up')";
   // 模型落选不写 items.rejection_reason，所以候选集既要包含已写原因的条目，
-  // 也要包含「最新初筛落选且没有 👍」的条目；两者都在读取时按当前阈值计算。
+  // 也要包含「初筛或打分未达标且没有 👍」的条目；两者都在读取时按当前设置计算。
   const clauses: string[] = [];
   const params: (string | number)[] = [];
   if (filter.reason === null) {
     clauses.push(`(i.rejection_reason IS NOT NULL OR (${noUpFeedback} AND ${modelRejected}))`);
-    params.push(settings.isAdMax);
+    params.push(settings.isAdMax, settings.fitMin, settings.actionableMin);
   } else if (filter.reason === "below_threshold") {
     clauses.push(
       `(i.rejection_reason = 'below_threshold'
         OR (i.rejection_reason IS NULL AND ${noUpFeedback} AND ${modelRejected}))`,
     );
-    params.push(settings.isAdMax);
+    params.push(settings.isAdMax, settings.fitMin, settings.actionableMin);
   } else {
-    // 初筛广告/无主题的条目在列表里统一显示为 below_threshold，不会落到其它原因下。
+    // 初筛/打分未达标的条目在列表里统一显示为 below_threshold，不会落到其它原因下。
     clauses.push("i.rejection_reason = ?");
     params.push(filter.reason);
   }
@@ -257,19 +362,22 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
     db,
     rows.map((row) => row.id),
   );
+  const topics = readEffectiveTopics(db, rows, verdicts, tags);
   const items: RejectedFeedItem[] = [];
   for (const row of rows) {
     const verdict = verdicts.get(row.id) ?? {
       screening: null,
       judgment: null,
+      thresholdPassed: false,
       modelRejected: false,
       rejectionDetail: null,
+      score: 0,
     };
     const rejectionReason = row.rejection_reason ?? (verdict.modelRejected ? ("below_threshold" as const) : null);
     if (rejectionReason === null) continue;
     if (filter.reason !== null && rejectionReason !== filter.reason) continue;
     items.push({
-      ...toFeedItem(row, tags.get(row.id) ?? []),
+      ...toFeedItem(row, tags.get(row.id) ?? [], topics.get(row.id) ?? null, verdict.score),
       rejectionReason,
       screening: verdict.screening,
       judgment: verdict.judgment,
@@ -284,13 +392,10 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
 /** 主题/标签筛选对新料和值得读含义相同；抽出来避免两个视图的条件渐渐分叉。 */
 function pushFilterClauses(clauses: string[], params: (string | number)[], filter: FeedFilter): void {
   if (filter.topicId !== null) {
-    // 同一条目可能挂多个标签：用 EXISTS 判断归属，避免 JOIN 出重复行。
-    // 公众号条目没有标签，归主题靠作者名和订阅配置的关联。
-    // 两处都用匿名占位符、按出现顺序绑定，避免以后在前方插入条件时编号错位。
-    clauses.push(
-      "(EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.topic_id = ?) OR (i.source = 'wechat' AND EXISTS (SELECT 1 FROM wechat_subscriptions w WHERE w.topic_id = ? AND w.account_name = i.author)))",
-    );
-    params.push(filter.topicId, filter.topicId);
+    // 归属只看一个主题：有初筛按初筛，否则按标签里最小的主题 id；
+    // 用等值而不是 EXISTS，多主题条目才不会在两个主题筛选下都出现。
+    clauses.push(`(${effectiveTopicIdExpression()}) = ?`);
+    params.push(filter.topicId);
   }
   if (filter.tagId !== null) {
     clauses.push("EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.tag_id = ?)");
@@ -310,9 +415,11 @@ export function readItemDetail(db: DatabaseSync, id: number): FeedItemDetail | n
   const verdict = readModelVerdict(db, id);
   // 模型落选只在读取时合成 below_threshold；有 👍 的条目明确不算落选，不合成原因。
   const modelRejectionCounts = verdict.modelRejected && feedback?.verdict !== "up";
+  const topic = readEffectiveTopics(db, [row], new Map([[id, verdict]]), new Map([[id, tags]])).get(id) ?? null;
+  const settings = readModelSettings(db);
 
   return {
-    ...toFeedItem(row, tags),
+    ...toFeedItem(row, tags, topic, verdict.score),
     content: row.content,
     transcript: row.transcript,
     feedback: feedback
@@ -324,6 +431,12 @@ export function readItemDetail(db: DatabaseSync, id: number): FeedItemDetail | n
     modelRejected: verdict.modelRejected,
     rejectionDetail:
       storedRejectionDetail(row.rejection_reason) ?? (modelRejectionCounts ? verdict.rejectionDetail : null),
+    threshold: {
+      isAdMax: settings.isAdMax,
+      fitMin: settings.fitMin,
+      actionableMin: settings.actionableMin,
+      passed: verdict.thresholdPassed,
+    },
   };
 }
 
@@ -398,7 +511,76 @@ function readTagsForItems(db: DatabaseSync, itemIds: readonly number[]): Map<num
   return result;
 }
 
-function toFeedItem(row: FeedRow, tags: FeedTag[]): FeedItem {
+interface TopicRef {
+  id: number;
+  name: string;
+}
+
+/**
+ * 公众号没有标签时，按订阅作者归到订阅配置里最小的主题 id；
+ * 和主题筛选 SQL 的 MIN(w.topic_id) 保持同一口径。
+ */
+function readWechatTopicFallback(
+  db: DatabaseSync,
+  rows: readonly FeedRow[],
+  verdicts: ReadonlyMap<number, { screening: ModelScreening | null }>,
+  tags: ReadonlyMap<number, FeedTag[]>,
+): Map<string, TopicRef> {
+  const authors = new Set<string>();
+  for (const row of rows) {
+    if (row.source !== "wechat" || row.author === null) continue;
+    if (verdicts.get(row.id)?.screening) continue;
+    if ((tags.get(row.id)?.length ?? 0) > 0) continue;
+    authors.add(row.author);
+  }
+  if (!authors.size) return new Map();
+  const names = [...authors];
+  const placeholders = names.map(() => "?").join(", ");
+  const found = db
+    .prepare(
+      `SELECT w.account_name, tp.id, tp.name
+       FROM wechat_subscriptions w
+       JOIN topics tp ON tp.id = w.topic_id
+       WHERE w.account_name IN (${placeholders})
+         AND w.topic_id = (
+           SELECT MIN(w2.topic_id) FROM wechat_subscriptions w2 WHERE w2.account_name = w.account_name
+         )`,
+    )
+    .all(...names) as unknown as { account_name: string; id: number; name: string }[];
+  return new Map(found.map((row) => [row.account_name, { id: row.id, name: row.name }]));
+}
+
+/**
+ * 每个条目的归属主题：初筛结果优先（初筛说“都不属于”就保持 NULL），
+ * 没有初筛才退回标签里最小的主题，公众号再退回订阅作者。
+ */
+function readEffectiveTopics(
+  db: DatabaseSync,
+  rows: readonly FeedRow[],
+  verdicts: ReadonlyMap<number, { screening: ModelScreening | null }>,
+  tags: ReadonlyMap<number, FeedTag[]>,
+): Map<number, TopicRef | null> {
+  const result = new Map<number, TopicRef | null>();
+  const wechat = readWechatTopicFallback(db, rows, verdicts, tags);
+  for (const row of rows) {
+    const screening = verdicts.get(row.id)?.screening ?? null;
+    if (screening !== null) {
+      result.set(row.id, screening.topicId === null ? null : { id: screening.topicId, name: screening.topicName ?? "" });
+      continue;
+    }
+    const itemTags = tags.get(row.id) ?? [];
+    if (itemTags.length) {
+      const minTopicId = Math.min(...itemTags.map((tag) => tag.topicId));
+      const topicTag = itemTags.find((tag) => tag.topicId === minTopicId);
+      result.set(row.id, topicTag ? { id: topicTag.topicId, name: topicTag.topicName } : null);
+      continue;
+    }
+    result.set(row.id, (row.source === "wechat" && row.author ? wechat.get(row.author) : null) ?? null);
+  }
+  return result;
+}
+
+function toFeedItem(row: FeedRow, tags: FeedTag[], topic: TopicRef | null, score: number): FeedItem {
   return {
     id: row.id,
     source: row.source,
@@ -412,6 +594,9 @@ function toFeedItem(row: FeedRow, tags: FeedTag[]): FeedItem {
     summary: row.summary,
     engagement: parseJsonObject(row.engagement),
     tags,
+    topicId: topic?.id ?? null,
+    topicName: topic?.name ?? null,
+    score,
   };
 }
 
@@ -472,7 +657,7 @@ export function registerFeedRoutes(app: Hono, db: DatabaseSync): void {
     }
 
     return c.json({
-      items: view === "liked" ? readLikedFeed(db, filter) : readFeed(db, filter),
+      items: view === "liked" ? readWorthFeed(db, filter) : readFeed(db, filter),
       topics: readFeedTopics(db),
     });
   });

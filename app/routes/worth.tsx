@@ -1,0 +1,155 @@
+import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
+import { data, Link, redirect, useLoaderData, useRouteLoaderData } from "react-router";
+import { useState } from "react";
+import { getDatabase } from "../../src/server/database.ts";
+import { readWorthFeed } from "../../src/server/feed.ts";
+import { saveFeedbackSubmission } from "../../src/server/feedback.ts";
+import {
+  ActiveFilterChips,
+  FeedFilterSheet,
+  FeedFilters,
+  FeedList,
+} from "../components/feed/Feed";
+import { FeedbackForm } from "../components/feed/FeedbackForm";
+import { FilterBarButton, PhoneBar } from "../components/shell/SiteShell";
+import { buttonClass } from "../components/ui/Controls";
+import { EmptyState } from "../components/ui/Page";
+import { Wordmark } from "../components/Wordmark";
+import type { loader as rootLoader } from "../root";
+
+export const meta: MetaFunction = () => [
+  { title: "值得读 · Glean" },
+  { name: "description", content: "按排序分排列的达标条目" },
+];
+
+/** 页面容错：筛选参数不合法时按未筛选处理，避免一条坏链接把页面变成 500。 */
+function optionalId(value: string | null): number | null {
+  if (!value) return null;
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export async function loader({ request }: LoaderFunctionArgs) {
+  const url = new URL(request.url);
+  const topicId = optionalId(url.searchParams.get("topicId"));
+  const tagId = optionalId(url.searchParams.get("tagId"));
+  return {
+    topicId,
+    tagId,
+    items: readWorthFeed(getDatabase(), { topicId, tagId }),
+  };
+}
+
+/** 反馈后回到本页；保留筛选参数，去掉 React Router 给 index 路由附加的 index。 */
+export async function action({ request }: ActionFunctionArgs) {
+  const form = await request.formData();
+  const submission = saveFeedbackSubmission(getDatabase(), Number(form.get("itemId")), form);
+  if (!submission.ok) {
+    throw data({ error: submission.error, message: submission.message }, { status: submission.status });
+  }
+
+  const params = new URLSearchParams(new URL(request.url).searchParams);
+  params.delete("index");
+  const search = params.toString();
+  return redirect(search ? `/worth?${search}` : "/worth");
+}
+
+/**
+ * 排序分保留两位小数方便横向比较；归属主题单独一颗胶囊。
+ * 没有初筛也没有标签时显示「未归主题」，不硬凑一个主题。
+ */
+function WorthBadges({ score, topicName }: { score: number; topicName: string | null }) {
+  return (
+    <span className="flex shrink-0 items-center gap-1.5">
+      <span className="num inline-flex h-[22px] items-center rounded-full bg-accent-soft px-2 text-[11.5px] font-semibold text-accent">
+        分 {score.toFixed(2)}
+      </span>
+      <span className="inline-flex h-[22px] max-w-[9em] items-center truncate rounded-full bg-bg-sunk px-2 text-[11.5px] text-ink-3 ring-1 ring-inset ring-line-soft">
+        {topicName ?? "未归主题"}
+      </span>
+    </span>
+  );
+}
+
+export default function Worth() {
+  const { items, topicId, tagId } = useLoaderData<typeof loader>();
+  const topics = useRouteLoaderData<typeof rootLoader>("root")?.topics ?? [];
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const filtered = topicId !== null || tagId !== null;
+
+  return (
+    <div className="pb-6">
+      <PhoneBar
+        leading={
+          <Link to="/" aria-label="Glean 首页" className="flex h-11 items-center pl-2 pr-2">
+            <Wordmark />
+          </Link>
+        }
+        title="值得读"
+        actions={<FilterBarButton active={filtered} expanded={sheetOpen} onClick={() => setSheetOpen(true)} />}
+      />
+      <FeedFilterSheet
+        open={sheetOpen}
+        onClose={() => setSheetOpen(false)}
+        topics={topics}
+        topicId={topicId}
+        tagId={tagId}
+        basePath="/worth"
+      />
+
+      <header className="hidden items-end justify-between gap-4 pb-3 pt-1 lg:flex">
+        <div>
+          <h1 className="text-[24px] font-semibold leading-[1.3] tracking-tight text-ink">值得读</h1>
+          <p className="mt-1 text-[13px] text-ink-3">达标的条目按排序分从高到低；评分占七成、新鲜度占三成。</p>
+        </div>
+        <span className="chip num shrink-0">{items.length} 条</span>
+      </header>
+
+      <div className="hidden lg:block">
+        <FeedFilters topics={topics} topicId={topicId} tagId={tagId} basePath="/worth" />
+      </div>
+
+      <div className="flex items-center justify-between py-2 lg:hidden">
+        <p className="text-[12.5px] text-ink-4">按排序分从高到低 · 北京时间</p>
+        <span className="num text-[12px] text-ink-4">{items.length} 条</span>
+      </div>
+
+      <ActiveFilterChips topics={topics} topicId={topicId} tagId={tagId} basePath="/worth" />
+
+      {items.length === 0 ? (
+        <div className="mt-1 lg:card">
+          <EmptyState
+            title={filtered ? "当前筛选下还没有值得读" : "还没有值得读"}
+            action={
+              filtered ? (
+                <Link to="/worth" className={buttonClass("secondary")}>
+                  清除筛选
+                </Link>
+              ) : (
+                <Link to="/" className={buttonClass("primary")}>
+                  去看新料
+                </Link>
+              )
+            }
+          >
+            {filtered
+              ? "换一个主题或标签试试。"
+              : "模型判断达标或你点过 👍 的条目会出现在这里。"}
+          </EmptyState>
+        </div>
+      ) : (
+        <FeedList
+          items={items}
+          badge={(item) => <WorthBadges score={item.score} topicName={item.topicName} />}
+          footer={(item) => (
+            <FeedbackForm
+              itemId={item.id}
+              upTitle="保留在值得读"
+              downTitle="离开值得读，归入落选列表"
+            />
+          )}
+        />
+      )}
+    </div>
+  );
+}

@@ -48,7 +48,7 @@ test("模型设置的默认值、键名和提示词都按契约给出", () => {
   }
 });
 
-test("保存模型设置会写入全部键；提示词内容变了才升版本", () => {
+test("保存模型设置会写入全部键；每带一次提示词就升一版", () => {
   const db = openDatabase(":memory:");
   try {
     const updated = updateModelSettings(db, {
@@ -75,13 +75,16 @@ test("保存模型设置会写入全部键；提示词内容变了才升版本",
     assert.equal(updated.holdoutEvaluationCount, 4);
     assert.deepEqual(readModelSettings(db), updated);
 
-    // 同样内容再保存不升版本；改内容才升。
+    // 同样内容也升版本：一次保存算一版；只改阈值不带提示词不升。
     const same = updateModelSettings(db, { screeningPrompt: "自定义初筛提示词" });
-    assert.equal(same.screeningPromptVersion, 2);
+    assert.equal(same.screeningPromptVersion, 3);
     const changed = updateModelSettings(db, { screeningPrompt: "另一版初筛提示词" });
-    assert.equal(changed.screeningPromptVersion, 3);
+    assert.equal(changed.screeningPromptVersion, 4);
     assert.equal(changed.screeningPrompt, "另一版初筛提示词");
     assert.equal(changed.scoringPromptVersion, 2);
+    const thresholdOnly = updateModelSettings(db, { fitMin: 2 });
+    assert.equal(thresholdOnly.screeningPromptVersion, 4);
+    assert.equal(thresholdOnly.scoringPromptVersion, 2);
 
     const stored = db.prepare("SELECT key, value FROM settings ORDER BY key").all() as {
       key: string;
@@ -90,7 +93,7 @@ test("保存模型设置会写入全部键；提示词内容变了才升版本",
     assert.equal(stored.length, 11);
     const byKey = new Map(stored.map((row) => [row.key, row.value]));
     assert.equal(byKey.get("threshold_is_ad_max"), "0.6");
-    assert.equal(byKey.get("model_screening_prompt_version"), "3");
+    assert.equal(byKey.get("model_screening_prompt_version"), "4");
   } finally {
     db.close();
   }
