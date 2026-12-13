@@ -613,6 +613,72 @@ test("同一内容、同一身份重复 tick 不会重复调用模型", async (t
   });
 });
 
+test("线上初筛请求期间写入同身份 candidate 行：INSERT 被忽略但升级为 production", async (t) => {
+  const { gateway, server } = await startHarness(t);
+  const topicId = await createTopic(server, "主题", "兴趣画像");
+  const tagId = await createTag(server, topicId, "标签");
+  const pushed = await push(server, "bilibili", [item({ title: "并发条目", tagIds: [tagId] })]);
+  const itemId = pushedId(pushed);
+
+  // 模拟竞态：线上 screenItem 已经查过身份、正在等模型响应；此时另一个入口写入同身份 candidate 行。
+  gateway.onScreening = (body) => {
+    const choice = firstTopicChoice(body);
+    const candidateTopicId = choice === "none" ? null : Number(choice.slice("topic:".length));
+    withDb(server, (db) => {
+      const row = db.prepare("SELECT content_hash FROM items WHERE id = ?").get(itemId) as { content_hash: string };
+      const profiles = (
+        db.prepare("SELECT id, interest_profile_version FROM topics ORDER BY id").all() as {
+          id: number;
+          interest_profile_version: number;
+        }[]
+      )
+        .map((topic) => `${topic.id}:${topic.interest_profile_version}`)
+        .join(",");
+      const versionRow = db
+        .prepare("SELECT value FROM settings WHERE key = 'model_screening_prompt_version'")
+        .get() as { value: string } | undefined;
+      db.prepare(
+        `INSERT INTO model_screenings
+           (item_id, content_hash, is_ad, has_actionable_steps, topic_id, topic_probabilities,
+            topic_confidence, prompt_version, interest_profiles_version, model, purpose)
+         VALUES (?, ?, 0.1, 0.8, ?, ?, 0.77, ?, ?, ?, 'candidate')`,
+      ).run(
+        itemId,
+        row.content_hash,
+        candidateTopicId,
+        JSON.stringify({ [choice]: 0.9, none: 0.1 }),
+        Number(versionRow?.value ?? 1),
+        profiles,
+        SCREENING_MODEL,
+      );
+    });
+    return successfulScreening(body);
+  };
+
+  await runnerOf(server).tick();
+
+  assert.equal(gateway.screeningRequests.length, 1);
+  const stored = withDb(server, (db) => ({
+    screenings: db
+      .prepare("SELECT purpose, is_ad, topic_id FROM model_screenings WHERE item_id = ?")
+      .all(itemId) as { purpose: string; is_ad: number; topic_id: number | null }[],
+    status: itemStatus(db, itemId),
+  }));
+  assert.equal(stored.screenings.length, 1);
+  assert.equal(stored.screenings[0]!.purpose, "production");
+  assert.equal(stored.status, "done");
+
+  const response = await detail(server, itemId);
+  assert.equal(response.status, 200);
+  assert.equal(response.body.item.screening?.model, SCREENING_MODEL);
+  assert.equal(response.body.item.screening?.isAd, 0.1);
+  assert.equal(response.body.item.screening?.topicId, topicId);
+
+  // 升级后 runner 看到已有 production 初筛，且条目已 done，不会再次请求。
+  await runnerOf(server).tick();
+  assert.equal(gateway.screeningRequests.length, 1);
+});
+
 test("长字幕按 2000 + 两段各 500 + 1000 截取，句子不被切断，入库仍是全文", async (t) => {
   const { gateway, server } = await startHarness(t);
   const topicId = await createTopic(server, "主题", "兴趣画像");
