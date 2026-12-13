@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { readModelSettings, type ModelSettings } from "./model-settings.ts";
+import { readModelSettings, UNTRUSTED_MATERIAL_REMINDER, type ModelSettings } from "./model-settings.ts";
 
 /**
  * 两级模型判断：初筛走 System One，打分走 OpenAI 兼容接口。
@@ -10,6 +10,9 @@ import { readModelSettings, type ModelSettings } from "./model-settings.ts";
  */
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+/** 评测候选模型的初筛写 candidate：只用于对比，不影响条目状态和线上读取。 */
+export type ScreeningPurpose = "production" | "candidate";
 
 export interface ModelApiOptions {
   baseUrl: string;
@@ -24,6 +27,8 @@ export interface ModelApiOptions {
    * 测试为了不拖慢用例可以直接传更小的值。
    */
   requestTimeoutMs?: number;
+  /** 只对 screenItem 生效；省略时按线上初筛处理。 */
+  screeningPurpose?: ScreeningPurpose;
 }
 
 export interface ScreeningRecord {
@@ -364,7 +369,8 @@ function buildScreeningState(settings: ModelSettings, topics: readonly TopicRow[
         .map((topic) => `主题 ${topic.id}：${topic.name}\n兴趣画像：${topic.interest_profile.trim() || "（未填写）"}`)
         .join("\n\n")
     : "（没有配置主题；只能选择「都不属于」）";
-  return `${settings.screeningPrompt}\n\n${profiles}\n\n${material}`;
+  // 固定提示词里已经提醒过一次；主题画像拼接之后再提醒一次，让素材紧跟着这条最后要求。
+  return `${settings.screeningPrompt}\n\n${profiles}\n\n${UNTRUSTED_MATERIAL_REMINDER}\n\n${material}`;
 }
 
 function mapScreeningRow(row: ScreeningRow): ScreeningRecord {
@@ -419,6 +425,7 @@ function findScreeningByIdentity(
  * 失败会抛错，由 runner 写 model_call_failures 并安排重试。
  */
 export async function screenItem(db: DatabaseSync, itemId: number, options: ModelApiOptions): Promise<ScreeningRecord> {
+  const purpose: ScreeningPurpose = options.screeningPurpose === "candidate" ? "candidate" : "production";
   const item = db
     .prepare("SELECT id, content_hash, title, summary, transcript FROM items WHERE id = ?")
     .get(itemId) as unknown as MaterialRow | undefined;
@@ -435,11 +442,18 @@ export async function screenItem(db: DatabaseSync, itemId: number, options: Mode
     options.screeningModel,
   );
   if (existing) {
-    // 另一个 worker 刚写过同身份初筛时，领取者仍要把条目状态推进到 done。
-    db.prepare("UPDATE items SET model_status = 'done' WHERE id = ? AND content_hash = ?").run(
-      item.id,
-      item.content_hash,
-    );
+    // 同一身份只有一行：候选模型先跑过时由线上调用把它升级为 production，
+    // 否则读层会只看到 candidate 行而误以为还没有初筛。反向不降级。
+    if (purpose === "production") {
+      db.prepare("UPDATE model_screenings SET purpose = 'production' WHERE id = ? AND purpose = 'candidate'").run(
+        existing.id,
+      );
+      // 另一个 worker 刚写过同身份初筛时，领取者仍要把条目状态推进到 done。
+      db.prepare("UPDATE items SET model_status = 'done' WHERE id = ? AND content_hash = ?").run(
+        item.id,
+        item.content_hash,
+      );
+    }
     return existing;
   }
 
@@ -480,8 +494,8 @@ export async function screenItem(db: DatabaseSync, itemId: number, options: Mode
     db.prepare(
       `INSERT OR IGNORE INTO model_screenings
          (item_id, content_hash, is_ad, has_actionable_steps, topic_id, topic_probabilities,
-          topic_confidence, prompt_version, interest_profiles_version, model, judged_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          topic_confidence, prompt_version, interest_profiles_version, model, judged_at, purpose)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       item.id,
       item.content_hash,
@@ -494,12 +508,16 @@ export async function screenItem(db: DatabaseSync, itemId: number, options: Mode
       profilesVersion,
       options.screeningModel,
       now,
+      purpose,
     );
     // 内容在请求期间被采集更新过时不能标 done，否则新内容不会再进初筛队列。
-    db.prepare("UPDATE items SET model_status = 'done' WHERE id = ? AND content_hash = ?").run(
-      item.id,
-      item.content_hash,
-    );
+    // 候选模型只做对比，不推进条目状态。
+    if (purpose === "production") {
+      db.prepare("UPDATE items SET model_status = 'done' WHERE id = ? AND content_hash = ?").run(
+        item.id,
+        item.content_hash,
+      );
+    }
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -846,7 +864,7 @@ export function createModelRunner(options: ModelRunnerOptions): ModelRunner {
            AND i.rejection_reason IS NULL
           AND NOT EXISTS (
            SELECT 1 FROM model_screenings s
-           WHERE s.item_id = i.id AND s.content_hash = i.content_hash
+           WHERE s.item_id = i.id AND s.content_hash = i.content_hash AND s.purpose = 'production'
          )
          ORDER BY i.id`,
       )
@@ -933,14 +951,14 @@ export function createModelRunner(options: ModelRunnerOptions): ModelRunner {
         `SELECT i.id, i.content_hash, s.topic_id, s.is_ad, t.interest_profile_version
          FROM items i
          JOIN model_screenings s
-           ON s.item_id = i.id AND s.content_hash = i.content_hash
+           ON s.item_id = i.id AND s.content_hash = i.content_hash AND s.purpose = 'production'
          JOIN topics t ON t.id = s.topic_id
          WHERE i.rejection_reason IS NULL
            AND s.is_ad < ?
            AND s.id = (
              SELECT s2.id FROM model_screenings s2
-             WHERE s2.item_id = i.id AND s2.content_hash = i.content_hash
-             ORDER BY s2.judged_at DESC, s2.id DESC
+            WHERE s2.item_id = i.id AND s2.content_hash = i.content_hash AND s2.purpose = 'production'
+           ORDER BY s2.judged_at DESC, s2.id DESC
              LIMIT 1
            )
            AND NOT EXISTS (

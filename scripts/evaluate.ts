@@ -8,9 +8,14 @@ import {
   type FetchLike,
   type JudgmentRecord,
   type ModelApiOptions,
+  type ScreeningPurpose,
   type ScreeningRecord,
 } from "../src/server/model.ts";
-import { readModelSettings, updateModelSettings, type ModelSettings } from "../src/server/model-settings.ts";
+import {
+  incrementHoldoutEvaluationCount,
+  readModelSettings,
+  type ModelSettings,
+} from "../src/server/model-settings.ts";
 import { computeItemScore } from "../src/server/model-verdict.ts";
 
 /**
@@ -53,10 +58,17 @@ const REQUIRED_DELTA = 6;
 const SCORE_WEIGHTS = [0.5, 0.6, 0.7, 0.8, 0.9] as const;
 const HALF_LIFE_DAYS = [3, 7, 14, 30, 60] as const;
 const DEFAULT_BASE_URL = "http://127.0.0.1:3425";
+// 用户故事 59：开发集和留出集的标注样本都要覆盖 B站、X、公众号三个信源。
+const REQUIRED_SOURCES = [
+  { source: "bilibili", label: "B站" },
+  { source: "x", label: "X" },
+  { source: "wechat", label: "公众号" },
+] as const;
 
 interface LabelSample {
   itemId: number;
   verdict: "up" | "down";
+  source: string;
   publishedAt: string | null;
   firstSeenAt: string;
 }
@@ -64,6 +76,7 @@ interface LabelSample {
 interface LabelRow {
   item_id: number;
   verdict: "up" | "down";
+  source: string;
   published_at: string | null;
   first_seen_at: string;
 }
@@ -101,7 +114,7 @@ interface ScreeningComparison {
 function readLabelSamples(db: DatabaseSync, split: EvaluationSplit): LabelSample[] {
   const rows = db
     .prepare(
-      `SELECT i.id AS item_id, f.verdict, i.published_at, i.first_seen_at
+      `SELECT i.id AS item_id, f.verdict, i.source, i.published_at, i.first_seen_at
        FROM label_assignments la
        JOIN feedback f ON f.id = la.feedback_id
        JOIN items i ON i.id = f.item_id
@@ -112,9 +125,16 @@ function readLabelSamples(db: DatabaseSync, split: EvaluationSplit): LabelSample
   return rows.map((row) => ({
     itemId: row.item_id,
     verdict: row.verdict,
+    source: row.source,
     publishedAt: row.published_at,
     firstSeenAt: row.first_seen_at,
   }));
+}
+
+/** 缺哪个信源就报哪个；manual 等其它来源不顶替三个必需信源。 */
+function missingLabelSources(samples: readonly LabelSample[]): string[] {
+  const present = new Set(samples.map((sample) => sample.source));
+  return REQUIRED_SOURCES.filter(({ source }) => !present.has(source)).map(({ label }) => label);
 }
 
 function clampConcurrency(value: number | undefined, fallback: number): number {
@@ -146,12 +166,16 @@ async function ensureScreenings(
   model: string,
   api: Omit<ModelApiOptions, "screeningModel">,
   concurrency: number,
+  purpose: ScreeningPurpose,
 ): Promise<ScreeningBatch> {
   const records = new Map<number, ScreeningRecord>();
   const failures: ItemFailure[] = [];
   await runConcurrently(samples, concurrency, async (sample) => {
     try {
-      records.set(sample.itemId, await screenItem(db, sample.itemId, { ...api, screeningModel: model }));
+      records.set(
+        sample.itemId,
+        await screenItem(db, sample.itemId, { ...api, screeningModel: model, screeningPurpose: purpose }),
+      );
     } catch (error) {
       failures.push({ itemId: sample.itemId, error });
     }
@@ -328,11 +352,11 @@ async function evaluateDevelopment(
 
   // 候选模型只影响初筛对比；第二级统一用线上模型，保证排序结果可比。
   for (const model of candidateModels) {
-    const batch = await ensureScreenings(db, samples, model, api, screeningConcurrency);
+    const batch = await ensureScreenings(db, samples, model, api, screeningConcurrency, "candidate");
     lines.push(screeningComparisonLine(model, compareScreenings(samples, batch.records, settings), batch.failures.length));
   }
 
-  const production = await ensureScreenings(db, samples, screeningModel, api, screeningConcurrency);
+  const production = await ensureScreenings(db, samples, screeningModel, api, screeningConcurrency, "production");
   const scores = await ensureScores(db, samples, production.records, settings, api, scoringConcurrency);
 
   const missingScreenings = samples.filter((sample) => !production.records.has(sample.itemId)).length;
@@ -416,6 +440,7 @@ async function evaluateHoldout(
     screeningModel,
     api,
     clampConcurrency(options.screeningConcurrency, 4),
+    "production",
   );
   const scores = await ensureScores(
     db,
@@ -487,6 +512,17 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
       };
     }
 
+    // 两种模式都在调用模型和增加留出集计数之前检查信源覆盖，避免白跑或浪费验收次数。
+    const missingSources = missingLabelSources([...development, ...holdout]);
+    if (missingSources.length) {
+      return {
+        exitCode: 2,
+        lines: [
+          `拒绝运行：标注样本缺少信源：${missingSources.join("、")}（B站、X、公众号各至少 1 条）。`,
+        ],
+      };
+    }
+
     if (options.split === "holdout") {
       const count = readModelSettings(db).holdoutEvaluationCount;
       if (count >= HOLDOUT_EVALUATION_LIMIT) {
@@ -527,7 +563,8 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
 
     if (options.split === "holdout") {
       // 预检通过后先计数，模型调用失败也不再回退；development 不计。
-      updateModelSettings(db, { holdoutEvaluationCount: readModelSettings(db).holdoutEvaluationCount + 1 });
+      // 计数只能走这个入口，公开设置接口不接受该键。
+      incrementHoldoutEvaluationCount(db);
       return await evaluateHoldout(db, samples, options, screeningModel, api, nowMs);
     }
     return await evaluateDevelopment(

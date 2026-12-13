@@ -4,6 +4,7 @@ import { data, Form, isRouteErrorResponse, Link, redirect, useLoaderData, useRou
 import { getDatabase } from "../../src/server/database.ts";
 import { readItemDetail, type FeedItemDetail } from "../../src/server/feed.ts";
 import { FEEDBACK_REASON_MAX_LENGTH, saveFeedbackSubmission } from "../../src/server/feedback.ts";
+import { probabilityText } from "../../src/server/model-verdict.ts";
 import { PhoneBar } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
 import { ReadingLayout, RailSection } from "../components/ui/Page";
@@ -65,10 +66,6 @@ function LongText({ text, label }: { text: string | null; label: string }) {
       </div>
     </details>
   );
-}
-
- function probabilityText(value: number): string {
-  return String(Math.round(value * 100) / 100);
 }
 
 /**

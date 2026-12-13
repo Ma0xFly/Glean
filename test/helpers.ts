@@ -22,12 +22,15 @@ export interface StartTestServerOptions {
   web?: WebHandler;
   /** 模型网关、模型名和并发；不传就不启动 runner。 */
   model?: Omit<ModelRunnerOptions, "db">;
+  /** 用已有数据库启动（评测测试先造样本再经接口读设置）；不传就新建临时库。 */
+  dbPath?: string;
 }
 
 /** 每个测试文件拿自己的临时数据库和临时端口，互不影响。 */
 export async function startTestServer(options: StartTestServerOptions = {}): Promise<TestServer> {
-  const directory = mkdtempSync(path.join(tmpdir(), "glean-test-"));
-  const dbPath = path.join(directory, "glean.db");
+  // 调用方给了已有库时不要删它：目录和生命周期由调用方负责。
+  const directory = options.dbPath ? null : mkdtempSync(path.join(tmpdir(), "glean-test-"));
+  const dbPath = options.dbPath ?? path.join(directory!, "glean.db");
   const db = openDatabase(dbPath);
   const app = createApp({ db, ingestToken: options.ingestToken });
   const web = options.web ?? (async () => new Response("not found", { status: 404 }));
@@ -50,7 +53,7 @@ export async function startTestServer(options: StartTestServerOptions = {}): Pro
       server.close((error) => (error ? closed.reject(error) : closed.resolve()));
       await closed.promise;
       db.close();
-      rmSync(directory, { recursive: true, force: true });
+      if (directory !== null) rmSync(directory, { recursive: true, force: true });
     },
   };
 }

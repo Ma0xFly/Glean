@@ -228,6 +228,14 @@ const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (item_id, stage, identity)
   ) STRICT;
   `,
+  // 第 3 段：区分线上初筛和评测候选模型的初筛。候选结果只用于对比，
+  // 不推进条目状态、不写落选原因，读层也不把它当成当前判断。
+  // 身份唯一约束保持不变：候选模型与线上模型完全相同的时候复用同一行。
+  `
+  ALTER TABLE model_screenings ADD COLUMN purpose TEXT NOT NULL DEFAULT 'production'
+    CHECK (purpose IN ('production', 'candidate'));
+  CREATE INDEX model_screenings_purpose_idx ON model_screenings (purpose);
+  `,
 ];
 
 export function openDatabase(filename: string): DatabaseSync {

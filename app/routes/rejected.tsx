@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
-import { data, Form, Link, redirect, useLoaderData, useRouteLoaderData } from "react-router";
+import { data, Link, redirect, useLoaderData, useRouteLoaderData } from "react-router";
 import { getDatabase } from "../../src/server/database.ts";
 import {
   ITEM_SOURCES,
@@ -10,10 +10,11 @@ import {
   type ItemSource,
   type RejectionReason,
 } from "../../src/server/feed.ts";
-import { FEEDBACK_REASON_MAX_LENGTH, saveFeedbackSubmission } from "../../src/server/feedback.ts";
+import { saveFeedbackSubmission } from "../../src/server/feedback.ts";
 import { DayList, FilterPill } from "../components/feed/Feed";
+import { FeedbackForm } from "../components/feed/FeedbackForm";
 import { PhoneBar } from "../components/shell/SiteShell";
-import { buttonClass, quietButtonClass } from "../components/ui/Controls";
+import { buttonClass } from "../components/ui/Controls";
 import { EmptyState } from "../components/ui/Page";
 import { Wordmark } from "../components/Wordmark";
 import { rejectionReasonLabel, sourceLabel } from "./feed-view";
@@ -77,34 +78,6 @@ function FilterRow({ label, children }: { label: string; children: ReactNode }) 
       <span className="shrink-0 pr-1 text-[12px] text-ink-4">{label}</span>
       {children}
     </div>
-  );
-}
-
-/** 和首页一样收进折叠入口：默认安静，点开才能写反馈和原因。 */
-function RescueForm({ itemId }: { itemId: number }) {
-  return (
-    <details className="mt-2">
-      <summary className="ml-auto flex w-fit cursor-pointer list-none items-center rounded-full px-2 py-1 text-[12px] text-ink-4 transition-colors hover:bg-bg-sunk hover:text-ink-2 [&::-webkit-details-marker]:hidden">
-        反馈
-      </summary>
-      <Form method="post" className="mt-2 flex flex-wrap items-center gap-2 rounded-tile bg-bg-sunk/50 p-2 ring-1 ring-line-soft">
-        <input type="hidden" name="itemId" value={itemId} />
-        <input
-          type="text"
-          name="reason"
-          maxLength={FEEDBACK_REASON_MAX_LENGTH}
-          placeholder="可选：一句原因"
-          aria-label="反馈原因"
-          className="h-8 min-w-[140px] flex-1 rounded-full bg-surface px-3 text-[12.5px] text-ink ring-1 ring-line-strong outline-none transition-shadow placeholder:text-ink-4 focus:ring-2 focus:ring-accent"
-        />
-        <button type="submit" name="verdict" value="up" className={quietButtonClass} title="撤销落选，进入值得读">
-          👍 救回
-        </button>
-        <button type="submit" name="verdict" value="down" className={quietButtonClass} title="保持落选，记为点过 👎">
-          👎 没用
-        </button>
-      </Form>
-    </details>
   );
 }
 
@@ -212,7 +185,12 @@ export default function Rejected() {
             item.rejectionReason === "blocked" ? (
               <p className="mt-2 text-right text-[12px] text-ink-4">被屏蔽的条目要先在后台停用对应的屏蔽规则。</p>
             ) : (
-              <RescueForm itemId={item.id} />
+              <FeedbackForm
+                itemId={item.id}
+                upTitle="撤销落选，进入值得读"
+                downTitle="保持落选，记为点过 👎"
+                upLabel="👍 救回"
+              />
             )
           }
         />
