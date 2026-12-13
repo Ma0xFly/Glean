@@ -43,6 +43,16 @@ async function createTag(server: TestServer, topicId: number, name: string): Pro
   return response.body.id;
 }
 
+async function createWechatSubscription(server: TestServer, topicId: number, accountName: string): Promise<number> {
+  const response = await requestJson<{ id: number }>(`${server.baseUrl}/api/admin/wechat-subscriptions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ topicId, accountName }),
+  });
+  assert.equal(response.status, 201);
+  return response.body.id;
+}
+
 interface FeedTagPayload {
   id: number;
   name: string;
@@ -182,6 +192,57 @@ test("/api/feed 按主题、标签及两者交集筛选，且不重复条目", a
   const none = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?topicId=${topicA}&tagId=${tagB1}`);
   assert.equal(none.status, 200);
   assert.deepEqual(none.body.items.map((entry) => entry.title), ["跨主题"]);
+});
+
+test("/api/feed 的主题筛选按公众号订阅归属公众号文章", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const subscribedTopic = await createTopic(server, "公众号主题");
+  const otherTopic = await createTopic(server, "别的主题");
+  await createWechatSubscription(server, subscribedTopic, "数字生命卡兹克");
+
+  const pushed = await push(server, "wechat", [
+    item({
+      title: "已订阅公众号文章",
+      url: "https://mp.weixin.qq.com/s/subscribed",
+      author: "数字生命卡兹克",
+      collectionMethod: "account",
+      publishedAt: "2026-04-01T00:00:00Z",
+    }),
+    item({
+      title: "未订阅公众号文章",
+      url: "https://mp.weixin.qq.com/s/unsubscribed",
+      author: "别的公众号",
+      collectionMethod: "account",
+      publishedAt: "2026-04-02T00:00:00Z",
+    }),
+  ]);
+  assert.equal(pushed.status, 200);
+  const otherSource = await push(server, "bilibili", [
+    item({
+      title: "同作者的其他信源",
+      url: "https://example.com/bili-same-author",
+      author: "数字生命卡兹克",
+      publishedAt: "2026-04-03T00:00:00Z",
+    }),
+  ]);
+  assert.equal(otherSource.status, 200);
+
+  // 不带主题筛选时三条都在；主题筛选只按订阅关系带出公众号文章。
+  const all = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`);
+  assert.equal(all.body.items.length, 3);
+
+  const filtered = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?topicId=${subscribedTopic}`);
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(
+    filtered.body.items.map((entry) => entry.title),
+    ["已订阅公众号文章"],
+  );
+
+  const emptyTopic = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?topicId=${otherTopic}`);
+  assert.equal(emptyTopic.status, 200);
+  assert.deepEqual(emptyTopic.body.items, []);
 });
 
 test("/api/items/:id 返回详情，未知编号返回 404", async (t) => {

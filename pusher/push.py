@@ -17,10 +17,10 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -33,8 +33,14 @@ DEFAULT_WINDOW_DAYS = 30
 DEFAULT_FETCH_LIMIT = 20
 DEFAULT_X_KEYWORD_LIMIT = 6
 DEFAULT_X_SEARCH_INTERVAL_SECONDS = 30
+DEFAULT_WECHAT_API_BASE = "http://127.0.0.1:8000"
+DEFAULT_WECHAT_SSH_BIN = "ssh"
+DEFAULT_WECHAT_SSH_ALIAS = "tencent"
 X_SEARCH_LIMIT = 20
 X_TITLE_MAX_CHARS = 120
+WECHAT_PAGE_SIZE = 20
+WECHAT_TIMEOUT_SECONDS = 60
+WECHAT_TIMEZONE = timezone(timedelta(hours=8))
 INGEST_MAX_ITEMS = 500
 
 CONFIG_TIMEOUT_SECONDS = 30
@@ -52,8 +58,8 @@ BILIBILI_ORDERS = {
 }
 
 # 信源有固定的采集顺序；配置顺序只在未知信源之间保留。
-SOURCE_ORDER = ("bilibili", "x")
-SOURCE_NAMES = {"bilibili": "B站", "x": "X"}
+SOURCE_ORDER = ("bilibili", "x", "wechat")
+SOURCE_NAMES = {"bilibili": "B站", "x": "X", "wechat": "公众号"}
 
 SUBTITLE_MODES = ("inline", "update")
 DEFAULT_SUBTITLE_MODE = "inline"
@@ -95,6 +101,10 @@ class Settings:
     ingest_token: str
     agent_reach_bin: str
     bilibili_subtitle_mode: str
+    wechat_api_base: str
+    wechat_ssh_bin: str
+    wechat_ssh_alias: str
+    zlzchat_api_key: str
 
 
 @dataclass(frozen=True)
@@ -270,6 +280,13 @@ def load_settings() -> Settings:
                 return value.strip()
         return ""
 
+    def pick_zlzchat_key() -> str:
+        # zlzchat 密钥只认进程环境变量和仓库根 .env；sources.json 会被提交，不能放进来。
+        for value in (os.environ.get("ZLZCHAT_API_KEY"), env_values.get("ZLZCHAT_API_KEY")):
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return ""
+
     url = pick("GLEAN_URL", "gleanUrl", DEFAULT_GLEAN_URL).rstrip("/")
     if not url:
         raise SettingsError("GLEAN_URL 不能为空")
@@ -279,11 +296,18 @@ def load_settings() -> Settings:
         raise SettingsError(
             f"BILIBILI_SUBTITLE_MODE 只能是 {choices}，收到 {subtitle_mode!r}"
         )
+    wechat_api_base = pick("WECHAT_API_BASE", "wechatApiBase", DEFAULT_WECHAT_API_BASE).rstrip("/")
+    if not wechat_api_base:
+        raise SettingsError("WECHAT_API_BASE 不能为空")
     return Settings(
         glean_url=url,
         ingest_token=pick_token(),
         agent_reach_bin=pick("AGENT_REACH_BIN", "agentReachBin", DEFAULT_AGENT_REACH_BIN),
         bilibili_subtitle_mode=subtitle_mode,
+        wechat_api_base=wechat_api_base,
+        wechat_ssh_bin=pick("WECHAT_SSH_BIN", "wechatSshBin", DEFAULT_WECHAT_SSH_BIN),
+        wechat_ssh_alias=pick("WECHAT_SSH_ALIAS", "wechatSshAlias", DEFAULT_WECHAT_SSH_ALIAS),
+        zlzchat_api_key=pick_zlzchat_key(),
     )
 
 
@@ -800,8 +824,217 @@ def collect_x(keywords: list[dict], config: dict, settings: Settings) -> tuple[l
     return items, errors
 
 
+def parse_wechat_published_at(value: object) -> str | None:
+    """zlzchat 的发布时间形如 2026-12-12 00:02:00，是服务器本地 +0800；统一转成 UTC。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.strptime(value.strip(), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return (
+        parsed.replace(tzinfo=WECHAT_TIMEZONE)
+        .astimezone(timezone.utc)
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+    )
+
+
+def build_wechat_url(settings: Settings, path: str, params: dict[str, object]) -> str:
+    # key 必须作为查询参数传给远程接口；urlencode 顺带做百分号编码。
+    query = urlencode({**params, "key": settings.zlzchat_api_key})
+    return f"{settings.wechat_api_base}{path}?{query}"
+
+
+def curl_config_line(url: str) -> str:
+    """把远程 URL 写成 curl -K 配置行；换行和控制字符会被 curl 当成另一条指令。"""
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in url):
+        raise ValueError("公众号接口地址包含控制字符")
+    escaped = url.replace("\\", "\\\\").replace('"', '\\"')
+    return f'url = "{escaped}"\n'
+
+
+def run_wechat_api(settings: Settings, path: str, params: dict[str, object]) -> dict:
+    """通过 ssh 在 zlzchat 所在服务器上执行 curl，返回解析后的 JSON。
+
+    URL（含 key）只能从 stdin 的 curl 配置文件走，不能进 argv；
+    错误信息只带接口的 msg 和状态码，不带 URL 和密钥。
+    """
+    config_text = curl_config_line(build_wechat_url(settings, path, params))
+    try:
+        completed = subprocess.run(
+            [settings.wechat_ssh_bin, settings.wechat_ssh_alias, "curl", "-sS", "-K", "-"],
+            input=config_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=WECHAT_TIMEOUT_SECONDS,
+        )
+    except FileNotFoundError:
+        raise RuntimeError(f"找不到 ssh：{settings.wechat_ssh_bin}") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"公众号接口超过 {WECHAT_TIMEOUT_SECONDS} 秒未返回") from None
+    except OSError as exc:
+        raise RuntimeError(f"运行 ssh 失败：{exc}") from None
+
+    try:
+        payload = json.loads(completed.stdout)
+    except (json.JSONDecodeError, TypeError):
+        raise RuntimeError(f"公众号接口输出不是 JSON（退出码 {completed.returncode}）") from None
+    if not isinstance(payload, dict):
+        raise RuntimeError("公众号接口输出不是 JSON 对象")
+    code = payload.get("code")
+    if code != 200:
+        msg = payload.get("msg")
+        detail = msg.strip() if isinstance(msg, str) and msg.strip() else "未知错误"
+        raise RuntimeError(f"公众号接口返回 {code}：{detail}")
+    data = payload.get("data")
+    if not isinstance(data, dict) or not isinstance(data.get("list"), list):
+        raise RuntimeError("公众号接口响应缺少 data.list 数组")
+    return payload
+
+
+def wechat_subscription_topics(config: dict) -> dict[str, list[int]]:
+    """公众号只按名称归主题；同一名称订阅多个主题时按顺序去重。"""
+    topics: dict[str, list[int]] = {}
+    subscriptions = config.get("wechatSubscriptions")
+    if not isinstance(subscriptions, list):
+        return topics
+    for subscription in subscriptions:
+        if not isinstance(subscription, dict):
+            log_error("配置里有不是对象的公众号订阅，已跳过")
+            continue
+        account = subscription.get("accountName")
+        topic_id = subscription.get("topicId")
+        if not isinstance(account, str) or not account.strip():
+            log_error(f"公众号订阅缺少 accountName，已跳过：{_preview(subscription)}")
+            continue
+        if not _is_int(topic_id) or topic_id <= 0:
+            log_error(f"公众号订阅的 topicId 不合法，已跳过：{_preview(subscription)}")
+            continue
+        topic_ids = topics.setdefault(account.strip(), [])
+        if topic_id not in topic_ids:
+            topic_ids.append(topic_id)
+    return topics
+
+
+def build_wechat_item(article: object, author: str, topic_ids: list[int]) -> dict:
+    if not isinstance(article, dict):
+        raise ValueError("条目不是 JSON 对象")
+    title = article.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("缺少 title")
+    url = article.get("docUrl")
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("缺少 docUrl")
+
+    external_id = article.get("articlesId")
+    if isinstance(external_id, bool) or not isinstance(external_id, (str, int)):
+        external_id = None
+    item = {
+        "title": title,
+        "url": url,
+        "author": author,
+        "publishedAt": parse_wechat_published_at(article.get("publishTime")),
+        "externalId": external_id,
+        "collectionMethod": "account",
+        "collectionConditions": {"pageSize": WECHAT_PAGE_SIZE},
+        "tagIds": [],
+        # 服务端目前不存 topicIds，但按公众号名称归主题的语义由这里表达；
+        # 读取时按作者名和 wechat_subscriptions 关联出主题。
+        "topicIds": topic_ids,
+    }
+    content = article.get("contentText")
+    if isinstance(content, str) and content.strip():
+        item["content"] = content
+    return item
+
+
+def collect_wechat(
+    keywords: list[dict], config: dict, settings: Settings
+) -> tuple[list[dict], list[str]]:
+    """取 zlzchat 已订阅公众号的文章；公众号没有关键词，keywords 不参与采集。"""
+    del keywords
+    topics_by_account = wechat_subscription_topics(config)
+    items: list[dict] = []
+    errors: list[str] = []
+
+    warned_accounts: set[str] = set()
+
+    def warn_unmapped(account: str) -> None:
+        """同一个没有订阅的公众号只提示一次，避免每篇文章刷屏。"""
+        if account in warned_accounts:
+            return
+        warned_accounts.add(account)
+        log_warning(
+            f"公众号「{account}」没有匹配的主题订阅，文章已跳过；"
+            f"请到后台页面添加该公众号的订阅"
+        )
+
+    # feedList 失败是信源级错误，交给 run_source 统一记录并上报。
+    feed_payload = run_wechat_api(settings, "/api/open/feedList", {})
+    for feed in feed_payload["data"]["list"]:
+        if not isinstance(feed, dict):
+            message = "公众号列表里有不是对象的条目，已跳过"
+            log_error(message)
+            errors.append(message)
+            continue
+        wxs_id = feed.get("wxsId")
+        feed_name_value = feed.get("mpName")
+        feed_name = (
+            feed_name_value.strip()
+            if isinstance(feed_name_value, str) and feed_name_value.strip()
+            else None
+        )
+        label = feed_name or (wxs_id if isinstance(wxs_id, str) and wxs_id.strip() else "未知公众号")
+        if not isinstance(wxs_id, str) or not wxs_id.strip():
+            message = f"公众号「{label}」缺少 wxsId，已跳过"
+            log_error(message)
+            errors.append(message)
+            continue
+        if feed_name is not None and feed_name not in topics_by_account:
+            # 先提示一次；文章仍按实际作者名逐条判断归属，不自动建订阅。
+            warn_unmapped(feed_name)
+
+        try:
+            payload = run_wechat_api(
+                settings,
+                "/api/open/getFeedArticleList",
+                {"wxsId": wxs_id, "pageSize": WECHAT_PAGE_SIZE},
+            )
+        except Exception as exc:
+            message = f"公众号「{label}」：{exc}"
+            log_error(message)
+            errors.append(message)
+            continue
+
+        for index, article in enumerate(payload["data"]["list"]):
+            author_value = article.get("mpName") if isinstance(article, dict) else None
+            author = (
+                author_value.strip()
+                if isinstance(author_value, str) and author_value.strip()
+                else feed_name
+            )
+            if author is None:
+                message = f"公众号「{label}」第 {index + 1} 条缺少 mpName，已跳过"
+                log_error(message)
+                errors.append(message)
+                continue
+            topic_ids = topics_by_account.get(author, [])
+            if not topic_ids:
+                warn_unmapped(author)
+                continue
+            try:
+                items.append(build_wechat_item(article, author, topic_ids))
+            except ValueError as exc:
+                message = f"公众号「{label}」第 {index + 1} 条无效：{exc}"
+                log_error(message)
+                errors.append(message)
+    return items, errors
+
+
 # 信源采集器注册表：推送、重试和失败上报都复用这里。
-SOURCE_COLLECTORS = {"bilibili": collect_bilibili, "x": collect_x}
+SOURCE_COLLECTORS = {"bilibili": collect_bilibili, "x": collect_x, "wechat": collect_wechat}
 
 # 字幕只在支持的信源上取；X 没有字幕概念，不在这里登记。
 TRANSCRIPT_FETCHERS = {"bilibili": fetch_bilibili_transcript}
@@ -1088,21 +1321,36 @@ def group_keywords(config: dict) -> list[tuple[str, list[dict]]]:
     return [(source, groups[source]) for source in fixed + remaining]
 
 
+def plan_sources(config: dict, settings: Settings) -> list[tuple[str, list[dict]]]:
+    """在关键词分组之外补上公众号：它没有关键词，由配置里的订阅驱动。
+
+    密钥缺失时整轮跳过公众号，也不上报成功或失败；其它信源照常运行。
+    """
+    planned = [(source, keywords) for source, keywords in group_keywords(config) if source != "wechat"]
+    if settings.zlzchat_api_key:
+        planned.append(("wechat", []))
+    else:
+        log_warning("未设置 ZLZCHAT_API_KEY，跳过公众号采集")
+    return planned
+
+
 def summary_line(all_stats: list[SourceStats]) -> str:
     if not all_stats:
         return "汇总：没有可运行的信源。"
     parts: list[str] = []
     for stats in all_stats:
         name = SOURCE_NAMES.get(stats.source, stats.source)
+        # 没有字幕采集器的信源不显示「字幕 0」，避免误导。
+        transcript = f"，字幕 {stats.transcripts}" if stats.source in TRANSCRIPT_FETCHERS else ""
         if stats.errors:
             parts.append(
-                f"{name} 失败（采集 {stats.collected} 条，已入库 {stats.stored_total} 条，"
-                f"字幕 {stats.transcripts}，错误 {len(stats.errors)} 个）"
+                f"{name} 失败（采集 {stats.collected} 条，已入库 {stats.stored_total} 条"
+                f"{transcript}，错误 {len(stats.errors)} 个）"
             )
         else:
             parts.append(
                 f"{name} 成功（采集 {stats.collected} 条，新增 {stats.inserted}，更新 {stats.updated}，"
-                f"未变 {stats.unchanged}，字幕 {stats.transcripts}）"
+                f"未变 {stats.unchanged}{transcript}）"
             )
     failed = sum(1 for stats in all_stats if stats.errors)
     return (
@@ -1129,7 +1377,7 @@ def main() -> int:
         return 1
 
     all_stats: list[SourceStats] = []
-    for source, keywords in group_keywords(config):
+    for source, keywords in plan_sources(config, settings):
         if source not in SOURCE_COLLECTORS:
             log_warning(f"信源 {source} 尚未实现，跳过 {len(keywords)} 个关键词")
             continue

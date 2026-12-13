@@ -17,9 +17,12 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlencode
 
 PUSH_PY = Path(__file__).resolve().parent / "push.py"
 TOKEN = "test-token"
+# 只用于测试的假密钥，不连接真实 zlzchat。
+WECHAT_KEY = "test-zlzchat-key-123"
 
 
 def make_config(keywords, **overrides):
@@ -76,6 +79,47 @@ def reach_ok(items):
 
 def reach_error(code, message="出错了"):
     return {"ok": False, "error": {"code": code, "message": message}}
+
+
+def wechat_replay_key(path, **params):
+    """和假 ssh 一致：按路径 + 去掉 key 后排序的查询参数查找回放。"""
+    return path + "?" + urlencode(sorted(params.items()))
+
+
+def wechat_list(*entries):
+    return {"code": 200, "msg": "ok", "data": {"list": list(entries)}}
+
+
+def wechat_feed(wxs_id="MP_WXS_1", mp_name="数字生命卡兹克"):
+    return {"feedId": wxs_id, "wxsId": wxs_id, "mpName": mp_name, "mpIntro": "测试公众号"}
+
+
+def wechat_article(
+    index,
+    *,
+    title=None,
+    mp_name="数字生命卡兹克",
+    publish_time="2026-12-12 00:02:00",
+    content="正文",
+    doc_url=None,
+):
+    return {
+        "articlesId": f"A{index}",
+        "title": f"文章 {index}" if title is None else title,
+        "docUrl": doc_url or f"https://mp.weixin.qq.com/s/a{index}",
+        "publishTime": publish_time,
+        "contentText": content,
+        "mpName": mp_name,
+    }
+
+
+def wechat_subscription(topic_id, account_name):
+    return {
+        "topicId": topic_id,
+        "topic": f"主题 {topic_id}",
+        "accountName": account_name,
+        "accountId": None,
+    }
 
 
 _MISSING = object()
@@ -291,6 +335,79 @@ class FakeAgentReach:
         ]
 
 
+FAKE_SSH_SOURCE = r'''#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlparse
+
+here = Path(__file__).resolve().parent
+with open(here / "calls.jsonl", "a", encoding="utf-8") as log:
+    log.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\n")
+stdin_text = sys.stdin.read()
+with open(here / "stdin.jsonl", "a", encoding="utf-8") as log:
+    log.write(json.dumps(stdin_text, ensure_ascii=False) + "\n")
+
+url = None
+for line in stdin_text.splitlines():
+    if not line.startswith("url = "):
+        continue
+    value = line[len("url = "):].strip()
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        value = value[1:-1]
+    url = value.replace('\\"', '"').replace('\\\\', '\\')
+    break
+
+if url is None:
+    print(json.dumps({"code": 400, "msg": "fake ssh: missing url"}))
+    sys.exit(0)
+
+parsed = urlparse(url)
+pairs = sorted((key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True) if key != "key")
+replay_key = parsed.path + "?" + urlencode(pairs)
+responses = json.loads((here / "responses.json").read_text(encoding="utf-8"))
+envelope = responses.get(replay_key)
+if envelope is None:
+    envelope = {"code": 404, "msg": "fake ssh: no replay for " + replay_key}
+print(json.dumps(envelope, ensure_ascii=False))
+sys.exit(0)
+'''
+
+
+class FakeSsh:
+    """假的 ssh：记录 argv 和 stdin，按 curl 配置文件里的 URL 回放 JSON。"""
+
+    def __init__(self, directory, responses):
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        (self.directory / "responses.json").write_text(
+            json.dumps(responses, ensure_ascii=False), encoding="utf-8"
+        )
+        self.calls_path = self.directory / "calls.jsonl"
+        self.stdin_path = self.directory / "stdin.jsonl"
+        self.bin = self.directory / "fake-ssh"
+        self.bin.write_text(FAKE_SSH_SOURCE, encoding="utf-8")
+        self.bin.chmod(0o755)
+
+    def calls(self):
+        if not self.calls_path.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.calls_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+    def stdins(self):
+        if not self.stdin_path.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.stdin_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+
 class PusherTest(unittest.TestCase):
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()
@@ -309,6 +426,15 @@ class PusherTest(unittest.TestCase):
     def make_reach(self, responses, defaults=None):
         return FakeAgentReach(self.tmp / "reach", responses, defaults=defaults)
 
+    def make_ssh(self, responses):
+        return FakeSsh(self.tmp / "ssh", responses)
+
+    def wechat_env(self, ssh, key=WECHAT_KEY):
+        env = {"WECHAT_SSH_BIN": str(ssh.bin)}
+        if key is not None:
+            env["ZLZCHAT_API_KEY"] = key
+        return env
+
     def run_pusher(self, script=PUSH_PY, token=TOKEN, url=None, bin_path=None, env_overrides=None):
         env = os.environ.copy()
         for key in (
@@ -316,6 +442,10 @@ class PusherTest(unittest.TestCase):
             "INGEST_TOKEN",
             "AGENT_REACH_BIN",
             "BILIBILI_SUBTITLE_MODE",
+            "WECHAT_API_BASE",
+            "WECHAT_SSH_BIN",
+            "WECHAT_SSH_ALIAS",
+            "ZLZCHAT_API_KEY",
             "NO_PROXY",
             "no_proxy",
         ):
@@ -1240,6 +1370,275 @@ class PusherTest(unittest.TestCase):
         )
         # 间隔设为 0 就不能再等默认的 30 秒；两次搜索之间只 sleep(0)。
         self.assertLess(elapsed, 20)
+
+    def test_wechat_maps_article_fields_and_subscription_topics(self):
+        subscriptions = [
+            wechat_subscription(7, "数字生命卡兹克"),
+            wechat_subscription(9, "数字生命卡兹克"),
+            # 重复订阅同一主题时 topicIds 只能出现一次。
+            wechat_subscription(7, "数字生命卡兹克"),
+        ]
+        self.start_server([make_config([], wechatSubscriptions=subscriptions)])
+        feed = wechat_feed()
+        ssh = self.make_ssh(
+            {
+                wechat_replay_key("/api/open/feedList"): wechat_list(feed),
+                wechat_replay_key(
+                    "/api/open/getFeedArticleList", wxsId=feed["wxsId"], pageSize=20
+                ): wechat_list(
+                    wechat_article(1),
+                    wechat_article(2, content=None, publish_time="2026-12-12 08:00:00"),
+                    wechat_article(3, publish_time="不是时间", content="   "),
+                ),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, env_overrides=self.wechat_env(ssh))
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("公众号 成功", summary)
+        self.assertIn("采集 3 条", summary)
+        self.assertIn("新增 3", summary)
+        # 公众号没有字幕采集器，汇总行不能出现「字幕 0」。
+        self.assertNotIn("字幕", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        self.assertEqual(len(self.server.ingest_requests), 1)
+        pushed = self.server.ingest_requests[0]
+        self.assertEqual(pushed["source"], "wechat")
+        items = pushed["items"]
+        self.assertEqual(len(items), 3)
+
+        first = items[0]
+        self.assertEqual(first["title"], "文章 1")
+        self.assertEqual(first["url"], "https://mp.weixin.qq.com/s/a1")
+        self.assertEqual(first["author"], "数字生命卡兹克")
+        # 服务器时区 +0800 的 00:02 换成 UTC 是前一天 16:02。
+        self.assertEqual(first["publishedAt"], "2026-12-11T16:02:00Z")
+        self.assertEqual(first["content"], "正文")
+        self.assertEqual(first["externalId"], "A1")
+        self.assertEqual(first["collectionMethod"], "account")
+        self.assertEqual(first["collectionConditions"], {"pageSize": 20})
+        self.assertEqual(first["tagIds"], [])
+        self.assertEqual(first["topicIds"], [7, 9])
+        self.assertNotIn("keywordId", first)
+        self.assertNotIn("searchTerm", first)
+        self.assertNotIn("engagement", first)
+
+        second = items[1]
+        self.assertEqual(second["publishedAt"], "2026-12-12T00:00:00Z")
+        self.assertNotIn("content", second)
+
+        third = items[2]
+        self.assertIsNone(third["publishedAt"])
+        self.assertNotIn("content", third)
+
+        # 密钥不能出现在 argv，只能出现在 stdin 的 curl 配置行里。
+        for call in ssh.calls():
+            self.assertEqual(call, ["tencent", "curl", "-sS", "-K", "-"])
+            self.assertNotIn(WECHAT_KEY, json.dumps(call, ensure_ascii=False))
+        stdins = ssh.stdins()
+        self.assertEqual(len(stdins), 2)
+        for text in stdins:
+            self.assertIn(WECHAT_KEY, text)
+            self.assertTrue(text.startswith('url = "http://127.0.0.1:8000/api/open/'))
+        self.assertIn("pageSize=20", stdins[1])
+        self.assertIn("wxsId=MP_WXS_1", stdins[1])
+
+    def test_wechat_empty_title_is_a_problem_but_other_articles_push(self):
+        self.start_server(
+            [make_config([], wechatSubscriptions=[wechat_subscription(7, "数字生命卡兹克")])]
+        )
+        feed = wechat_feed()
+        ssh = self.make_ssh(
+            {
+                wechat_replay_key("/api/open/feedList"): wechat_list(feed),
+                wechat_replay_key(
+                    "/api/open/getFeedArticleList", wxsId=feed["wxsId"], pageSize=20
+                ): wechat_list(wechat_article(1, title=""), wechat_article(2)),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, env_overrides=self.wechat_env(ssh))
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("公众号 失败", summary)
+        self.assertIn("采集 1 条", summary)
+        self.assertIn("已入库 1 条", summary)
+        self.assertIn("缺少 title", completed.stderr)
+        self.assertEqual(len(self.server.ingest_requests), 1)
+        self.assertEqual(
+            [item["title"] for item in self.server.ingest_requests[0]["items"]], ["文章 2"]
+        )
+        failure = self.server.failure_requests[0]
+        self.assertEqual(failure["source"], "wechat")
+        self.assertIn("缺少 title", failure["error"])
+
+    def test_wechat_without_subscription_pushes_no_articles_and_warns(self):
+        self.start_server([make_config([])])
+        ssh = self.make_ssh(
+            {
+                wechat_replay_key("/api/open/feedList"): wechat_list(
+                    wechat_feed(mp_name="没有订阅的号")
+                ),
+                wechat_replay_key(
+                    "/api/open/getFeedArticleList", wxsId="MP_WXS_1", pageSize=20
+                ): wechat_list(wechat_article(1, mp_name="没有订阅的号")),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, env_overrides=self.wechat_env(ssh))
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("公众号 成功", summary)
+        self.assertIn("采集 0 条", summary)
+        self.assertIn("没有订阅的号", completed.stderr)
+        self.assertIn("后台", completed.stderr)
+        # 同一个公众号只提示一次，不能每篇文章刷一行。
+        self.assertEqual(completed.stderr.count("没有匹配的主题订阅"), 1)
+        self.assertEqual(self.server.failure_requests, [])
+        # 没有主题可归时不推文章；仍然留下本轮 0 条的成功记录。
+        for request in self.server.ingest_requests:
+            self.assertEqual(request["items"], [])
+        # 每个公众号都取文章列表，再按作者名过滤。
+        self.assertEqual(len(ssh.calls()), 2)
+
+    def test_wechat_one_account_failure_does_not_stop_next_account(self):
+        subscriptions = [
+            wechat_subscription(7, "失败号"),
+            wechat_subscription(9, "正常号"),
+        ]
+        self.start_server([make_config([], wechatSubscriptions=subscriptions)])
+        failed_feed = wechat_feed("MP_WXS_FAIL", "失败号")
+        good_feed = wechat_feed("MP_WXS_OK", "正常号")
+        ssh = self.make_ssh(
+            {
+                wechat_replay_key("/api/open/feedList"): wechat_list(failed_feed, good_feed),
+                wechat_replay_key(
+                    "/api/open/getFeedArticleList", wxsId="MP_WXS_FAIL", pageSize=20
+                ): {"code": 500, "msg": "账号读取失败"},
+                wechat_replay_key(
+                    "/api/open/getFeedArticleList", wxsId="MP_WXS_OK", pageSize=20
+                ): wechat_list(wechat_article(2, mp_name="正常号")),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, env_overrides=self.wechat_env(ssh))
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("公众号 失败", summary)
+        self.assertIn("采集 1 条", summary)
+        self.assertIn("已入库 1 条", summary)
+        self.assertIn("失败号", completed.stderr)
+        self.assertIn("账号读取失败", completed.stderr)
+        self.assertEqual(len(self.server.ingest_requests), 1)
+        pushed = self.server.ingest_requests[0]["items"]
+        self.assertEqual([item["author"] for item in pushed], ["正常号"])
+        self.assertEqual([item["topicIds"] for item in pushed], [[9]])
+        failure = self.server.failure_requests[0]
+        self.assertEqual(failure["source"], "wechat")
+        self.assertIn("失败号", failure["error"])
+        self.assertIn("账号读取失败", failure["error"])
+        self.assertIn("已入库 1 条", failure["error"])
+        self.assertNotIn(WECHAT_KEY, failure["error"])
+
+    def test_wechat_missing_key_skips_without_reports(self):
+        self.start_server([make_config([bili_keyword(1, term="herdr")])])
+        reach = self.make_reach({"search:herdr": reach_ok([])})
+        ssh = self.make_ssh({})
+
+        completed = self.run_pusher(
+            url=self.server.url,
+            bin_path=reach.bin,
+            env_overrides={"WECHAT_SSH_BIN": str(ssh.bin)},
+        )
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 成功", summary)
+        self.assertNotIn("公众号", summary)
+        self.assertIn("未设置 ZLZCHAT_API_KEY，跳过公众号采集", completed.stderr)
+        self.assertEqual(
+            [request["source"] for request in self.server.ingest_requests], ["bilibili"]
+        )
+        self.assertEqual(self.server.failure_requests, [])
+        # 没有密钥时完全不启动 ssh。
+        self.assertEqual(ssh.calls(), [])
+
+    def test_wechat_runs_even_with_zero_keywords(self):
+        self.start_server([make_config([])])
+        ssh = self.make_ssh({wechat_replay_key("/api/open/feedList"): wechat_list()})
+
+        completed = self.run_pusher(url=self.server.url, env_overrides=self.wechat_env(ssh))
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("公众号 成功", summary)
+        self.assertIn("采集 0 条", summary)
+        # 没有关键词也照样调度公众号并留下运行记录。
+        self.assertEqual(
+            [request["source"] for request in self.server.ingest_requests], ["wechat"]
+        )
+        self.assertEqual(self.server.failure_requests, [])
+
+    def test_source_order_is_bilibili_then_x_then_wechat(self):
+        keywords = [
+            x_keyword(91, term="x-first-in-config"),
+            bili_keyword(92, term="bili-second-in-config"),
+        ]
+        self.start_server([make_config(keywords, xSearchIntervalSeconds=0)])
+        reach = self.make_reach(
+            {
+                "search:x-first-in-config": reach_ok([]),
+                "search:bili-second-in-config": reach_ok([]),
+            }
+        )
+        ssh = self.make_ssh({wechat_replay_key("/api/open/feedList"): wechat_list()})
+
+        completed = self.run_pusher(
+            url=self.server.url,
+            bin_path=reach.bin,
+            env_overrides=self.wechat_env(ssh),
+        )
+
+        self.assert_one_summary_line(completed)
+        self.assertEqual(
+            [request["source"] for request in self.server.ingest_requests],
+            ["bilibili", "x", "wechat"],
+        )
+
+    def test_wechat_bad_api_code_reports_failure_while_other_sources_push(self):
+        keywords = [bili_keyword(1, term="bili"), x_keyword(2, term="x")]
+        self.start_server([make_config(keywords, xSearchIntervalSeconds=0)])
+        reach = self.make_reach(
+            {"search:bili": reach_ok([]), "search:x": reach_ok([])}
+        )
+        ssh = self.make_ssh(
+            {
+                wechat_replay_key("/api/open/feedList"): {
+                    "code": 403,
+                    "msg": "请求 key 不正确",
+                }
+            }
+        )
+
+        completed = self.run_pusher(
+            url=self.server.url,
+            bin_path=reach.bin,
+            env_overrides=self.wechat_env(ssh),
+        )
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 成功", summary)
+        self.assertIn("X 成功", summary)
+        self.assertIn("公众号 失败", summary)
+        self.assertIn("共 3 个信源，成功 2，失败 1", summary)
+        self.assertEqual(
+            [request["source"] for request in self.server.ingest_requests], ["bilibili", "x"]
+        )
+        failure = self.server.failure_requests[0]
+        self.assertEqual(failure["source"], "wechat")
+        self.assertIn("请求 key 不正确", failure["error"])
+        self.assertNotIn(WECHAT_KEY, failure["error"])
+        self.assertIn("请求 key 不正确", completed.stderr)
+        self.assertNotIn(WECHAT_KEY, completed.stderr)
 
     def test_config_fetch_failure_exits_1_without_collection(self):
         self.start_server([make_config([])], token="server-token")

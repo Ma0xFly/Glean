@@ -151,8 +151,9 @@ export function readLikedFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
 function pushFilterClauses(clauses: string[], params: number[], filter: FeedFilter): void {
   if (filter.topicId !== null) {
     // 同一条目可能挂多个标签：用 EXISTS 判断归属，避免 JOIN 出重复行。
+    // 公众号条目没有标签，归主题靠作者名和订阅配置的关联；两条分支复用同一个参数。
     clauses.push(
-      "EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.topic_id = ?)",
+      "(EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.topic_id = ?1) OR (i.source = 'wechat' AND EXISTS (SELECT 1 FROM wechat_subscriptions w WHERE w.topic_id = ?1 AND w.account_name = i.author)))",
     );
     params.push(filter.topicId);
   }
