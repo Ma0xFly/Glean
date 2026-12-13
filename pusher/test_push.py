@@ -1375,7 +1375,7 @@ class PusherTest(unittest.TestCase):
         subscriptions = [
             wechat_subscription(7, "数字生命卡兹克"),
             wechat_subscription(9, "数字生命卡兹克"),
-            # 重复订阅同一主题时 topicIds 只能出现一次。
+            # 重复订阅不能让文章被跳过或重复推送。
             wechat_subscription(7, "数字生命卡兹克"),
         ]
         self.start_server([make_config([], wechatSubscriptions=subscriptions)])
@@ -1419,7 +1419,8 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(first["collectionMethod"], "account")
         self.assertEqual(first["collectionConditions"], {"pageSize": 20})
         self.assertEqual(first["tagIds"], [])
-        self.assertEqual(first["topicIds"], [7, 9])
+        for pushed_item in items:
+            self.assertNotIn("topicIds", pushed_item)
         self.assertNotIn("keywordId", first)
         self.assertNotIn("searchTerm", first)
         self.assertNotIn("engagement", first)
@@ -1533,7 +1534,7 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(len(self.server.ingest_requests), 1)
         pushed = self.server.ingest_requests[0]["items"]
         self.assertEqual([item["author"] for item in pushed], ["正常号"])
-        self.assertEqual([item["topicIds"] for item in pushed], [[9]])
+        self.assertNotIn("topicIds", pushed[0])
         failure = self.server.failure_requests[0]
         self.assertEqual(failure["source"], "wechat")
         self.assertIn("失败号", failure["error"])

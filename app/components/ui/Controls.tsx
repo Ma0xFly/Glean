@@ -15,3 +15,6 @@ export function buttonClass(variant: Variant = "secondary", size: Size = "md"): 
   return `inline-flex items-center justify-center gap-1.5 rounded-full font-medium transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.98] ${SIZES[size]} ${VARIANTS[variant]}`;
 }
 
+/** 更安静的次要操作按钮：折叠入口里的 👍/👎 等，和主操作区分开。 */
+export const quietButtonClass =
+  "inline-flex h-8 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface px-3 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-ink-4 hover:text-ink active:scale-[0.98]";

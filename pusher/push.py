@@ -894,31 +894,25 @@ def run_wechat_api(settings: Settings, path: str, params: dict[str, object]) -> 
     return payload
 
 
-def wechat_subscription_topics(config: dict) -> dict[str, list[int]]:
-    """公众号只按名称归主题；同一名称订阅多个主题时按顺序去重。"""
-    topics: dict[str, list[int]] = {}
+def wechat_monitored_accounts(config: dict) -> set[str]:
+    """公众号订阅只用来判断账号是否受监控；主题归属由服务端按账号名现算。"""
+    accounts: set[str] = set()
     subscriptions = config.get("wechatSubscriptions")
     if not isinstance(subscriptions, list):
-        return topics
+        return accounts
     for subscription in subscriptions:
         if not isinstance(subscription, dict):
             log_error("配置里有不是对象的公众号订阅，已跳过")
             continue
         account = subscription.get("accountName")
-        topic_id = subscription.get("topicId")
         if not isinstance(account, str) or not account.strip():
             log_error(f"公众号订阅缺少 accountName，已跳过：{_preview(subscription)}")
             continue
-        if not _is_int(topic_id) or topic_id <= 0:
-            log_error(f"公众号订阅的 topicId 不合法，已跳过：{_preview(subscription)}")
-            continue
-        topic_ids = topics.setdefault(account.strip(), [])
-        if topic_id not in topic_ids:
-            topic_ids.append(topic_id)
-    return topics
+        accounts.add(account.strip())
+    return accounts
 
 
-def build_wechat_item(article: object, author: str, topic_ids: list[int]) -> dict:
+def build_wechat_item(article: object, author: str) -> dict:
     if not isinstance(article, dict):
         raise ValueError("条目不是 JSON 对象")
     title = article.get("title")
@@ -940,9 +934,8 @@ def build_wechat_item(article: object, author: str, topic_ids: list[int]) -> dic
         "collectionMethod": "account",
         "collectionConditions": {"pageSize": WECHAT_PAGE_SIZE},
         "tagIds": [],
-        # 服务端目前不存 topicIds，但按公众号名称归主题的语义由这里表达；
-        # 读取时按作者名和 wechat_subscriptions 关联出主题。
-        "topicIds": topic_ids,
+        # 主题归属由服务端读取时按作者名（accountName）关联 wechat_subscriptions 现算；
+        # 这里的订阅映射只用来判断文章是否属于受监控的公众号。
     }
     content = article.get("contentText")
     if isinstance(content, str) and content.strip():
@@ -955,7 +948,7 @@ def collect_wechat(
 ) -> tuple[list[dict], list[str]]:
     """取 zlzchat 已订阅公众号的文章；公众号没有关键词，keywords 不参与采集。"""
     del keywords
-    topics_by_account = wechat_subscription_topics(config)
+    monitored_accounts = wechat_monitored_accounts(config)
     items: list[dict] = []
     errors: list[str] = []
 
@@ -992,8 +985,8 @@ def collect_wechat(
             log_error(message)
             errors.append(message)
             continue
-        if feed_name is not None and feed_name not in topics_by_account:
-            # 先提示一次；文章仍按实际作者名逐条判断归属，不自动建订阅。
+        if feed_name is not None and feed_name not in monitored_accounts:
+            # 先提示一次；文章仍按实际作者名逐条判断是否受监控，不自动建订阅。
             warn_unmapped(feed_name)
 
         try:
@@ -1020,12 +1013,11 @@ def collect_wechat(
                 log_error(message)
                 errors.append(message)
                 continue
-            topic_ids = topics_by_account.get(author, [])
-            if not topic_ids:
+            if author not in monitored_accounts:
                 warn_unmapped(author)
                 continue
             try:
-                items.append(build_wechat_item(article, author, topic_ids))
+                items.append(build_wechat_item(article, author))
             except ValueError as exc:
                 message = f"公众号「{label}」第 {index + 1} 条无效：{exc}"
                 log_error(message)

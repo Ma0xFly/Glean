@@ -130,6 +130,30 @@ export function saveFeedback(
   }
 }
 
+export type FeedbackSubmission =
+  | { ok: true; itemId: number; feedback: FeedbackRecord }
+  | { ok: false; status: 400 | 404; error: string; message: string };
+
+/**
+ * 三个页面 action 共用的反馈提交：先校验条目编号，再按接口同一套规则校验表单，
+ * 最后写入反馈。调用方只负责把错误转成 HTTP 状态和重定向。
+ */
+export function saveFeedbackSubmission(db: DatabaseSync, itemId: number, form: FormData): FeedbackSubmission {
+  if (!Number.isInteger(itemId) || itemId <= 0) {
+    return { ok: false, status: 400, error: "invalid_request", message: "itemId 不合法" };
+  }
+
+  const parsed = parseFeedbackInput({
+    verdict: form.get("verdict") ?? undefined,
+    reason: form.get("reason") ?? undefined,
+  });
+  if (!parsed.ok) return { ok: false, status: 400, error: "invalid_request", message: parsed.message };
+
+  const result = saveFeedback(db, itemId, parsed.value.verdict, parsed.value.reason);
+  if (!result.ok) return { ok: false, status: 404, error: "not_found", message: "条目不存在" };
+  return { ok: true, itemId, feedback: result.feedback };
+}
+
 export function registerFeedbackRoutes(app: Hono, db: DatabaseSync): void {
   app.post("/api/items/:id/feedback", async (c) => {
     const id = Number(c.req.param("id"));

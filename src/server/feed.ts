@@ -348,7 +348,7 @@ function parseFilterId(value: string | undefined): { ok: true; value: number | n
 }
 
 /** 页面 loader 对坏参数按未筛选处理，接口则用它返回 400；两边共用同一份取值表。 */
-function parseEnumParam<T extends string>(
+export function parseEnumParam<T extends string>(
   value: string | undefined,
   allowed: readonly T[],
 ): { ok: true; value: T | null } | { ok: false } {

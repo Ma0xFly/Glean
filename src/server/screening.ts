@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { ItemSource } from "./feed.ts";
 
 /**
  * 数字筛选：按标签 × 信源的互动量上下限判断条目能否进入下一步。
@@ -20,13 +21,15 @@ interface EngagementLimit {
   maxValue: number | null;
 }
 
-const METRIC_BY_SOURCE: Record<string, string | undefined> = {
+const METRIC_BY_SOURCE: Record<ItemSource, "favorite" | "like" | null> = {
   bilibili: "favorite",
   x: "like",
+  wechat: null,
+  manual: null,
 };
 
 interface ScreeningItem {
-  source: string;
+  source: ItemSource;
   engagement: string | null;
   rejection_reason: string | null;
 }
@@ -58,7 +61,7 @@ function loadLimits(db: DatabaseSync): Map<string, EngagementLimit> {
  * 互动数据是入库时原样保存的 JSON 文本。解析不了、不是对象、取值不是有限数字
  * 都按“没有互动量”处理，让条目放行而不是被误伤。
  */
-function metricValue(source: string, engagement: string | null): number | null {
+function metricValue(source: ItemSource, engagement: string | null): number | null {
   const metric = METRIC_BY_SOURCE[source];
   if (!metric || !engagement) return null;
   let parsed: unknown;
@@ -102,6 +105,8 @@ export function createScreeningEvaluator(db: DatabaseSync): ScreeningEvaluator {
       }
       // 多标签条目取“任一标签放行”的并集语义：所有标签都排除才落选。
       if (relevant.length === tagIds.length) {
+        // 下限为空只是不设下限，上限仍然生效；只有整行缺失（或标签/指标缺失）才不筛选。
+        // 统筹者确认「没有这一行」才关闭筛选，与配置页「两边都留空才不设限」一致。
         outOfRange = !relevant.some(
           (limit) =>
             (limit.minValue === null || value >= limit.minValue) &&

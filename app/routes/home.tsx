@@ -3,7 +3,7 @@ import { data, Form, Link, redirect, useLoaderData, useRouteLoaderData } from "r
 import { useState } from "react";
 import { getDatabase } from "../../src/server/database.ts";
 import { readFeed } from "../../src/server/feed.ts";
-import { FEEDBACK_REASON_MAX_LENGTH, parseFeedbackInput, saveFeedback } from "../../src/server/feedback.ts";
+import { FEEDBACK_REASON_MAX_LENGTH, saveFeedbackSubmission } from "../../src/server/feedback.ts";
 import {
   ActiveFilterChips,
   DayList,
@@ -11,7 +11,7 @@ import {
   FeedFilters,
 } from "../components/feed/Feed";
 import { FilterBarButton, PhoneBar } from "../components/shell/SiteShell";
-import { buttonClass } from "../components/ui/Controls";
+import { buttonClass, quietButtonClass } from "../components/ui/Controls";
 import { EmptyState } from "../components/ui/Page";
 import { Wordmark } from "../components/Wordmark";
 import type { loader as rootLoader } from "../root";
@@ -42,24 +42,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
 /**
  * 新料页的反馈提交。表单默认提交到当前地址（含筛选参数），所以这里按请求地址重定向，
- * 提交后仍停在原来的主题/标签筛选上；业务规则统一交给 saveFeedback，接口和页面只写一份。
+ * 提交后仍停在原来的主题/标签筛选上；写入规则统一交给 saveFeedbackSubmission，三个页面只写一份。
  */
 export async function action({ request }: ActionFunctionArgs) {
   const form = await request.formData();
-  const itemId = Number(form.get("itemId"));
-  const parsed = parseFeedbackInput({
-    verdict: form.get("verdict") ?? undefined,
-    reason: form.get("reason") ?? undefined,
-  });
-  if (!Number.isInteger(itemId) || itemId <= 0 || !parsed.ok) {
-    throw data(
-      { error: "invalid_request", message: parsed.ok ? "itemId 不合法" : parsed.message },
-      { status: 400 },
-    );
+  const submission = saveFeedbackSubmission(getDatabase(), Number(form.get("itemId")), form);
+  if (!submission.ok) {
+    throw data({ error: submission.error, message: submission.message }, { status: submission.status });
   }
-
-  const result = saveFeedback(getDatabase(), itemId, parsed.value.verdict, parsed.value.reason);
-  if (!result.ok) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
 
   // React Router 给 index 路由的表单地址会附加 ?index；去掉它但保留筛选参数，
   // 这样提交后地址栏和原来一致，不会越积越多。
@@ -68,9 +58,6 @@ export async function action({ request }: ActionFunctionArgs) {
   const search = params.toString();
   return redirect(search ? `/?${search}` : "/");
 }
-
-const QUIET_BUTTON =
-  "inline-flex h-8 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface px-3 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-ink-4 hover:text-ink active:scale-[0.98]";
 
 /**
  * 浏览优先：反馈收在一个「反馈」折叠入口里，点开才有原因和 👍 👎。
@@ -92,10 +79,10 @@ function FeedbackForm({ itemId }: { itemId: number }) {
           aria-label="反馈原因"
           className="h-8 min-w-[140px] flex-1 rounded-full bg-surface px-3 text-[12.5px] text-ink ring-1 ring-line-strong outline-none transition-shadow placeholder:text-ink-4 focus:ring-2 focus:ring-accent"
         />
-        <button type="submit" name="verdict" value="up" className={QUIET_BUTTON} title="离开新料，进入值得读">
+        <button type="submit" name="verdict" value="up" className={quietButtonClass} title="离开新料，进入值得读">
           👍 有用
         </button>
-        <button type="submit" name="verdict" value="down" className={QUIET_BUTTON} title="离开新料，归入落选列表">
+        <button type="submit" name="verdict" value="down" className={quietButtonClass} title="离开新料，归入落选列表">
           👎 没用
         </button>
       </Form>

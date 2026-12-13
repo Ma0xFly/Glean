@@ -3,7 +3,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react
 import { data, Form, isRouteErrorResponse, Link, redirect, useLoaderData, useRouteError } from "react-router";
 import { getDatabase } from "../../src/server/database.ts";
 import { readItemDetail, type FeedItemDetail } from "../../src/server/feed.ts";
-import { FEEDBACK_REASON_MAX_LENGTH, parseFeedbackInput, saveFeedback } from "../../src/server/feedback.ts";
+import { FEEDBACK_REASON_MAX_LENGTH, saveFeedbackSubmission } from "../../src/server/feedback.ts";
 import { PhoneBar } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
 import { ReadingLayout, RailSection } from "../components/ui/Page";
@@ -35,14 +35,10 @@ export async function action({ params, request }: ActionFunctionArgs) {
   if (!Number.isInteger(id) || id <= 0) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
 
   const form = await request.formData();
-  const parsed = parseFeedbackInput({
-    verdict: form.get("verdict") ?? undefined,
-    reason: form.get("reason") ?? undefined,
-  });
-  if (!parsed.ok) throw data({ error: "invalid_request", message: parsed.message }, { status: 400 });
-
-  const result = saveFeedback(getDatabase(), id, parsed.value.verdict, parsed.value.reason);
-  if (!result.ok) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
+  const submission = saveFeedbackSubmission(getDatabase(), id, form);
+  if (!submission.ok) {
+    throw data({ error: submission.error, message: submission.message }, { status: submission.status });
+  }
   return redirect(`/items/${id}`);
 }
 

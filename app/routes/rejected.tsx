@@ -5,14 +5,15 @@ import { getDatabase } from "../../src/server/database.ts";
 import {
   ITEM_SOURCES,
   REJECTION_REASONS,
+  parseEnumParam,
   readRejectedFeed,
   type ItemSource,
   type RejectionReason,
 } from "../../src/server/feed.ts";
-import { FEEDBACK_REASON_MAX_LENGTH, parseFeedbackInput, saveFeedback } from "../../src/server/feedback.ts";
+import { FEEDBACK_REASON_MAX_LENGTH, saveFeedbackSubmission } from "../../src/server/feedback.ts";
 import { DayList, FilterPill } from "../components/feed/Feed";
 import { PhoneBar } from "../components/shell/SiteShell";
-import { buttonClass } from "../components/ui/Controls";
+import { buttonClass, quietButtonClass } from "../components/ui/Controls";
 import { EmptyState } from "../components/ui/Page";
 import { Wordmark } from "../components/Wordmark";
 import { rejectionReasonLabel, sourceLabel } from "./feed-view";
@@ -28,16 +29,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
   // 页面容错：筛选参数不合法时按未筛选处理，避免一条坏链接把页面变成 500。
   const tagIdParam = Number(url.searchParams.get("tagId"));
   const tagId = Number.isInteger(tagIdParam) && tagIdParam > 0 ? tagIdParam : null;
-  const reasonParam = url.searchParams.get("reason");
-  const reason =
-    reasonParam !== null && (REJECTION_REASONS as readonly string[]).includes(reasonParam)
-      ? (reasonParam as RejectionReason)
-      : null;
-  const sourceParam = url.searchParams.get("source");
-  const source =
-    sourceParam !== null && (ITEM_SOURCES as readonly string[]).includes(sourceParam)
-      ? (sourceParam as ItemSource)
-      : null;
+  const parsedReason = parseEnumParam(url.searchParams.get("reason") ?? undefined, REJECTION_REASONS);
+  const parsedSource = parseEnumParam(url.searchParams.get("source") ?? undefined, ITEM_SOURCES);
+  const reason = parsedReason.ok ? parsedReason.value : null;
+  const source = parsedSource.ok ? parsedSource.value : null;
   return {
     tagId,
     reason,
@@ -49,20 +44,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
 /** 提交后回到原来的筛选结果；index 参数是 React Router 附加的，不能越积越多。 */
 export async function action({ request }: ActionFunctionArgs) {
   const form = await request.formData();
-  const itemId = Number(form.get("itemId"));
-  const parsed = parseFeedbackInput({
-    verdict: form.get("verdict") ?? undefined,
-    reason: form.get("reason") ?? undefined,
-  });
-  if (!Number.isInteger(itemId) || itemId <= 0 || !parsed.ok) {
-    throw data(
-      { error: "invalid_request", message: parsed.ok ? "itemId 不合法" : parsed.message },
-      { status: 400 },
-    );
+  const submission = saveFeedbackSubmission(getDatabase(), Number(form.get("itemId")), form);
+  if (!submission.ok) {
+    throw data({ error: submission.error, message: submission.message }, { status: submission.status });
   }
-
-  const result = saveFeedback(getDatabase(), itemId, parsed.value.verdict, parsed.value.reason);
-  if (!result.ok) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
 
   const params = new URLSearchParams(new URL(request.url).searchParams);
   params.delete("index");
@@ -95,15 +80,12 @@ function FilterRow({ label, children }: { label: string; children: ReactNode }) 
   );
 }
 
-const QUIET_BUTTON =
-  "inline-flex h-8 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface px-3 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-ink-4 hover:text-ink active:scale-[0.98]";
-
-/** 和首页一样收进折叠入口：默认安静，点开才能补标和写原因。 */
+/** 和首页一样收进折叠入口：默认安静，点开才能写反馈和原因。 */
 function RescueForm({ itemId }: { itemId: number }) {
   return (
     <details className="mt-2">
       <summary className="ml-auto flex w-fit cursor-pointer list-none items-center rounded-full px-2 py-1 text-[12px] text-ink-4 transition-colors hover:bg-bg-sunk hover:text-ink-2 [&::-webkit-details-marker]:hidden">
-        补标
+        反馈
       </summary>
       <Form method="post" className="mt-2 flex flex-wrap items-center gap-2 rounded-tile bg-bg-sunk/50 p-2 ring-1 ring-line-soft">
         <input type="hidden" name="itemId" value={itemId} />
@@ -115,10 +97,10 @@ function RescueForm({ itemId }: { itemId: number }) {
           aria-label="反馈原因"
           className="h-8 min-w-[140px] flex-1 rounded-full bg-surface px-3 text-[12.5px] text-ink ring-1 ring-line-strong outline-none transition-shadow placeholder:text-ink-4 focus:ring-2 focus:ring-accent"
         />
-        <button type="submit" name="verdict" value="up" className={QUIET_BUTTON} title="撤销落选，进入值得读">
+        <button type="submit" name="verdict" value="up" className={quietButtonClass} title="撤销落选，进入值得读">
           👍 救回
         </button>
-        <button type="submit" name="verdict" value="down" className={QUIET_BUTTON} title="保持落选，记为点过 👎">
+        <button type="submit" name="verdict" value="down" className={quietButtonClass} title="保持落选，记为点过 👎">
           👎 没用
         </button>
       </Form>
@@ -147,7 +129,7 @@ export default function Rejected() {
       <header className="hidden items-end justify-between gap-4 pb-3 pt-1 lg:flex">
         <div>
           <h1 className="text-[24px] font-semibold leading-[1.3] tracking-tight text-ink">落选</h1>
-          <p className="mt-1 text-[13px] text-ink-3">没进信息流的条目和原因；补标 👍 可以救回「值得读」。</p>
+          <p className="mt-1 text-[13px] text-ink-3">没进信息流的条目和原因；反馈 👍 可以救回「值得读」。</p>
         </div>
         <span className="chip num shrink-0">{items.length} 条</span>
       </header>
@@ -217,7 +199,13 @@ export default function Rejected() {
               {rejectionReasonLabel(item.rejectionReason)}
             </span>
           )}
-          footer={(item) => <RescueForm itemId={item.id} />}
+          footer={(item) =>
+            item.rejectionReason === "blocked" ? (
+              <p className="mt-2 text-right text-[12px] text-ink-4">被屏蔽的条目要先在后台停用对应的屏蔽规则。</p>
+            ) : (
+              <RescueForm itemId={item.id} />
+            )
+          }
         />
       )}
     </div>

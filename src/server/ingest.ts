@@ -250,6 +250,7 @@ export function createIngestHandler(db: DatabaseSync) {
           needsScreening = true;
         } else if (existing.content_hash === hash) {
           // 内容没变：不碰模型状态，也不重新计算；只留下一笔“刚又见到”的时间。
+          // 按“内容没变就什么都不做”，即使这次请求带了新的标签，也不重新判定数字筛选。
           touchItem.run(now, existing.id);
           itemId = existing.id;
           counts.unchanged += 1;
@@ -290,7 +291,7 @@ export function createIngestHandler(db: DatabaseSync) {
         for (const tagId of effectiveTagIds) {
           upsertItemTag.run(itemId, tagId, tagId === keywordTag ? item.keywordId! : null);
         }
-        // 只对入库或内容变了的条目判定；内容和标签都没动的条目一律不重算。
+        // 只对入库或内容变了的条目判定；内容没变的条目即使标签有变化也不重算（内容没变就什么都不做）。
         if (needsScreening) evaluateScreening(itemId);
       }
 
