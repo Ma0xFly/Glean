@@ -474,8 +474,8 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
   try {
     const development = readLabelSamples(db, "development");
     const holdout = readLabelSamples(db, "holdout");
-    const enough =
-      options.split === "development" ? development.length >= DEVELOPMENT_MIN : holdout.length >= HOLDOUT_MIN;
+    // ticket 原文是无条件前置门槛：两种模式都要求开发集 ≥50 且留出集 ≥100。
+    const enough = development.length >= DEVELOPMENT_MIN && holdout.length >= HOLDOUT_MIN;
     if (!enough) {
       const developmentMissing = Math.max(0, DEVELOPMENT_MIN - development.length);
       const holdoutMissing = Math.max(0, HOLDOUT_MIN - holdout.length);

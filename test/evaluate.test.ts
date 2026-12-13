@@ -385,7 +385,10 @@ test("holdout 排序分前 20 的 👍 比发布时间多 7 条，通过且计�
     },
   });
   t.after(() => gateway.close());
-  const seeded = seedDatabase(passingHoldout());
+  const seeded = seedDatabase([
+    ...passingHoldout(),
+    ...makeItems(50, "development", "DEV", () => "down", () => "2026-06-01T00:00:00Z"),
+  ]);
   t.after(seeded.cleanup);
 
   const result = await runEvaluation({
@@ -426,7 +429,11 @@ test("发布时间排序更好时 holdout 未通过，计数仍然 +1", async (t
     (index) => (index <= 20 ? "up" : "down"),
     (index) => new Date(Date.parse("2026-12-01T00:00:00Z") - (index - 1) * 60_000).toISOString(),
   ).map((item, offset) => ({ ...item, title: `ZERO-${offset + 8}` }));
-  const seeded = seedDatabase([...good, ...zero]);
+  const seeded = seedDatabase([
+    ...good,
+    ...zero,
+    ...makeItems(50, "development", "DEV", () => "down", () => "2026-06-01T00:00:00Z"),
+  ]);
   t.after(seeded.cleanup);
 
   const result = await runEvaluation({
@@ -459,7 +466,10 @@ test("同一数据库重跑不再产生模型请求", async (t) => {
     },
   });
   t.after(() => gateway.close());
-  const seeded = seedDatabase(passingHoldout());
+  const seeded = seedDatabase([
+    ...passingHoldout(),
+    ...makeItems(50, "development", "DEV", () => "down", () => "2026-06-01T00:00:00Z"),
+  ]);
   t.after(seeded.cleanup);
 
   const options = {
@@ -514,7 +524,7 @@ test("development 对比两个初筛模型并扫描权重，不增加 holdout �
   t.after(() => gateway.close());
   const seeded = seedDatabase([
     ...DEVELOPMENT_ITEMS,
-    ...makeItems(40, "holdout", "HOLD", () => "down", () => "2026-06-01T00:00:00Z"),
+    ...makeItems(100, "holdout", "HOLD", () => "down", () => "2026-06-01T00:00:00Z"),
   ]);
   t.after(seeded.cleanup);
 
@@ -552,9 +562,10 @@ test("development 对比两个初筛模型并扫描权重，不增加 holdout �
 test("初筛通过但打分一直不合规时退出 2 并报告缺多少条", async (t) => {
   const gateway = await startGateway({ chat: () => badChatResponse() });
   t.after(() => gateway.close());
-  const seeded = seedDatabase(
-    makeItems(100, "holdout", "HOLD", (index) => (index <= 50 ? "up" : "down"), () => "2026-12-01T00:00:00Z"),
-  );
+  const seeded = seedDatabase([
+    ...makeItems(100, "holdout", "HOLD", (index) => (index <= 50 ? "up" : "down"), () => "2026-12-01T00:00:00Z"),
+    ...makeItems(50, "development", "DEV", () => "down", () => "2026-06-01T00:00:00Z"),
+  ]);
   t.after(seeded.cleanup);
 
   const result = await runEvaluation({
@@ -574,10 +585,10 @@ test("初筛通过但打分一直不合规时退出 2 并报告缺多少条", as
 });
 
 /* ------------------------------------------------------------------------- */
-/* 10. 开发集够、留出集不够，development 仍可跑                              */
+/* 10. 开发集够、留出集不够：development 也拒绝                              */
 /* ------------------------------------------------------------------------- */
 
-test("开发集 59、留出集 40 时 development 可跑，只要求开发集不少于 50", async (t) => {
+test("开发集 59、留出集 40 时 development 也拒绝，不调用模型也不增加计数", async (t) => {
   const gateway = await startGateway({
     screening: (body) => screeningResponse(body, 0.1),
     chat: () => chatResponse(3, 3),
@@ -599,8 +610,12 @@ test("开发集 59、留出集 40 时 development 可跑，只要求开发集不
     nowMs: NOW_MS,
   });
 
-  assert.equal(result.exitCode, 0);
-  assert.match(result.lines.join("\n"), /开发集评测/);
-  assert.doesNotMatch(result.lines.join("\n"), /拒绝运行/);
+  assert.equal(result.exitCode, 2);
+  const text = result.lines.join("\n");
+  assert.match(text, /拒绝运行：标注样本不足/);
+  assert.match(text, /开发集 59\/50，还差 0 条/);
+  assert.match(text, /留出集 40\/100，还差 60 条/);
+  assert.equal(gateway.screeningRequests.length, 0);
+  assert.equal(gateway.chatRequests.length, 0);
   assert.equal(readHoldoutCount(seeded.dbPath), 0);
 });
