@@ -1,0 +1,8 @@
+{
+  "gleanUrl": "http://127.0.0.1:8791",
+  "agentReachBin": "agent-reach",
+  "bilibiliSubtitleMode": "inline",
+  "wechatApiBase": "http://127.0.0.1:8000",
+  "wechatSshBin": "ssh",
+  "wechatSshAlias": "tencent"
+}

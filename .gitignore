@@ -2,3 +2,13 @@
 __pycache__/
 # 令牌和密钥只放这里，不提交
 .env
+
+# 执行器的结果文件和参考代码不进仓库
+.task/
+reference/
+
+# 依赖、构建产物、类型生成文件和本地数据库都不进仓库
+node_modules/
+build/
+.react-router/
+data/
