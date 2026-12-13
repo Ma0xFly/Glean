@@ -196,6 +196,38 @@ const MIGRATIONS: readonly string[] = [
     assigned_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   ) STRICT;
   `,
+  // 第 2 段：第一级初筛单独一张表（model_judgments 保持 0A 定下的结构不动）。
+  // 身份由内容哈希、初筛提示词版本、全部主题画像指纹和模型共同确定，所以版本变化会另起一行。
+  // topic_probabilities 原样存模型返回的 JSON，读取层按当前达标线判断是否落选，不回写条目。
+  `
+  CREATE TABLE model_screenings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    content_hash TEXT NOT NULL,
+    is_ad REAL NOT NULL CHECK (is_ad BETWEEN 0 AND 1),
+    has_actionable_steps REAL NOT NULL CHECK (has_actionable_steps BETWEEN 0 AND 1),
+    topic_id INTEGER REFERENCES topics(id) ON DELETE CASCADE, -- NULL = 都不属于
+    topic_probabilities TEXT NOT NULL,                        -- JSON: {"topic:1":0.9,"none":0.1}
+    topic_confidence REAL NOT NULL CHECK (topic_confidence BETWEEN 0 AND 1),
+    prompt_version INTEGER NOT NULL,
+    interest_profiles_version TEXT NOT NULL,                  -- 全部主题画像版本的稳定指纹
+    model TEXT NOT NULL,
+    judged_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    UNIQUE (item_id, content_hash, prompt_version, interest_profiles_version, model)
+  ) STRICT;
+
+  -- 每级失败都按身份累计：内容、提示词或模型变化后是新身份，重新从 0 次算起。
+  -- 到了次数上限就留在表里，runner 不再选中，便于排查最近一次失败原因。
+  CREATE TABLE model_call_failures (
+    stage TEXT NOT NULL CHECK (stage IN ('screening','scoring')),
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    identity TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    last_error TEXT,
+    next_attempt_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    PRIMARY KEY (item_id, stage, identity)
+  ) STRICT;
+  `,
 ];
 
 export function openDatabase(filename: string): DatabaseSync {
