@@ -38,6 +38,7 @@ const itemSchema = z.object({
 const ingestSchema = z.object({
   source: sourceSchema,
   items: z.array(z.unknown()),
+  startedAt: z.string().nullish(),
 });
 
 const failureSchema = z.object({
@@ -134,7 +135,7 @@ export function createIngestHandler(db: DatabaseSync) {
   `);
 
   return async (c: Context) => {
-    const startedAt = new Date().toISOString();
+    const requestStartedAt = new Date().toISOString();
     const rawBody = await readJsonBody(c);
     if (!rawBody.ok) return badRequest(c, "请求体必须是 JSON");
 
@@ -145,6 +146,8 @@ export function createIngestHandler(db: DatabaseSync) {
       });
     }
     const { source, items } = parsed.data;
+    // 采集脚本按轮传 startedAt；时间解析不了时退回请求时刻，不影响入库。
+    const startedAt = toIsoUtc(parsed.data.startedAt) ?? requestStartedAt;
     if (items.length > INGEST_MAX_ITEMS) {
       return c.json({ error: "too_many_items", max: INGEST_MAX_ITEMS, received: items.length }, 400);
     }

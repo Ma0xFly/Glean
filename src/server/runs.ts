@@ -31,31 +31,54 @@ interface RunRow {
   error: string | null;
 }
 
-/** 每个信源取最近一轮：开始时间相同（例如补跑或时钟精度内连跑两轮）时用自增 id 决胜。 */
+/** 同一轮的多批推送和失败上报共用 startedAt，聚合成一行；只取每个信源最近的 startedAt。 */
 export function readCollectionRuns(db: DatabaseSync): CollectionRunEntry[] {
-  const latest = db.prepare(
-    `SELECT id, started_at, finished_at, status, received_count, inserted_count, error
+  const latestStart = db.prepare(
+    `SELECT started_at
      FROM collection_runs
      WHERE source = ?
      ORDER BY started_at DESC, id DESC
      LIMIT 1`,
   );
+  const roundRows = db.prepare(
+    `SELECT id, started_at, finished_at, status, received_count, inserted_count, error
+     FROM collection_runs
+     WHERE source = ? AND started_at = ?
+     ORDER BY id ASC`,
+  );
 
   return COLLECTION_SOURCES.map((source) => {
-    const row = latest.get(source) as RunRow | undefined;
+    const latest = latestStart.get(source) as { started_at: string } | undefined;
+    if (!latest) return { source, run: null };
+
+    const rows = roundRows.all(source, latest.started_at) as unknown as RunRow[];
+    // 状态按失败优先；计数求和；结束时间取最晚的一条；错误按记录顺序拼接。
+    const status = rows.some((row) => row.status === "failed")
+      ? "failed"
+      : rows.some((row) => row.status === "running")
+        ? "running"
+        : "succeeded";
+    const errors = rows
+      .map((row) => row.error)
+      .filter((error): error is string => typeof error === "string" && error.length > 0);
+    let finishedAt: string | null = null;
+    for (const row of rows) {
+      if (row.finished_at !== null && (finishedAt === null || row.finished_at > finishedAt)) {
+        finishedAt = row.finished_at;
+      }
+    }
+
     return {
       source,
-      run: row
-        ? {
-            id: Number(row.id),
-            startedAt: row.started_at,
-            finishedAt: row.finished_at,
-            status: row.status as CollectionRunStatus,
-            receivedCount: Number(row.received_count),
-            insertedCount: Number(row.inserted_count),
-            error: row.error,
-          }
-        : null,
+      run: {
+        id: Math.max(...rows.map((row) => Number(row.id))),
+        startedAt: latest.started_at,
+        finishedAt,
+        status: status as CollectionRunStatus,
+        receivedCount: rows.reduce((sum, row) => sum + Number(row.received_count), 0),
+        insertedCount: rows.reduce((sum, row) => sum + Number(row.inserted_count), 0),
+        error: errors.length ? errors.join("；") : null,
+      },
     };
   });
 }

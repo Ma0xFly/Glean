@@ -244,7 +244,19 @@ responses = json.loads((here / "responses.json").read_text(encoding="utf-8"))
 defaults = json.loads((here / "defaults.json").read_text(encoding="utf-8"))
 action = sys.argv[2] if len(sys.argv) > 2 else ""
 target = sys.argv[3] if len(sys.argv) > 3 else ""
-envelope = responses.get(f"{action}:{target}", defaults.get(action))
+key = f"{action}:{target}"
+envelope = responses.get(key, defaults.get(action))
+if isinstance(envelope, list):
+    # 同一个命令连续调用可以按顺序回放，用于字幕先 NOT_FOUND 再成功的场景。
+    counters_path = here / "counters.json"
+    try:
+        counters = json.loads(counters_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        counters = {}
+    index = counters.get(key, 0)
+    counters[key] = index + 1
+    counters_path.write_text(json.dumps(counters), encoding="utf-8")
+    envelope = envelope[min(index, len(envelope) - 1)]
 if envelope is None:
     envelope = {"ok": False, "error": {"code": "FAKE_MISSING", "message": f"no replay for {action}:{target}"}}
 print(json.dumps(envelope, ensure_ascii=False))
@@ -297,9 +309,16 @@ class PusherTest(unittest.TestCase):
     def make_reach(self, responses, defaults=None):
         return FakeAgentReach(self.tmp / "reach", responses, defaults=defaults)
 
-    def run_pusher(self, script=PUSH_PY, token=TOKEN, url=None, bin_path=None):
+    def run_pusher(self, script=PUSH_PY, token=TOKEN, url=None, bin_path=None, env_overrides=None):
         env = os.environ.copy()
-        for key in ("GLEAN_URL", "INGEST_TOKEN", "AGENT_REACH_BIN", "NO_PROXY", "no_proxy"):
+        for key in (
+            "GLEAN_URL",
+            "INGEST_TOKEN",
+            "AGENT_REACH_BIN",
+            "BILIBILI_SUBTITLE_MODE",
+            "NO_PROXY",
+            "no_proxy",
+        ):
             env.pop(key, None)
         if token is not None:
             env["INGEST_TOKEN"] = token
@@ -307,6 +326,8 @@ class PusherTest(unittest.TestCase):
             env["GLEAN_URL"] = url
         if bin_path is not None:
             env["AGENT_REACH_BIN"] = str(bin_path)
+        if env_overrides:
+            env.update(env_overrides)
         # 避免开发机的 HTTP 代理把发往假服务的请求带走。
         env["NO_PROXY"] = "127.0.0.1,localhost"
         env["no_proxy"] = "127.0.0.1,localhost"
@@ -326,22 +347,13 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(len(lines), 1, completed.stdout)
         return lines[0]
 
-    def test_order_mapping_arguments_defaults_and_empty_success(self):
+    def test_order_mapping_arguments_and_empty_success(self):
         keywords = [
             bili_keyword(1, tag_id=1, term="favorite-term", order="favorite", window_days=30, fetch_limit=20),
             bili_keyword(2, tag_id=2, term="comment-term", order="comment", window_days=7, fetch_limit=5),
             bili_keyword(3, tag_id=3, term="like-term", order="like"),
             bili_keyword(4, tag_id=4, term="latest-term", order="latest"),
             bili_keyword(5, tag_id=5, term="totalrank-term", order="totalrank"),
-            {
-                "keywordId": 6,
-                "topicId": 1,
-                "topic": "AI 使用",
-                "tagId": 6,
-                "tag": "herdr",
-                "source": "bilibili",
-                "searchTerm": "default-term",
-            },
         ]
         self.start_server([make_config(keywords)])
         reach = self.make_reach({f"search:{kw['searchTerm']}": reach_ok([]) for kw in keywords})
@@ -354,7 +366,11 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(self.server.config_requests, [f"Bearer {TOKEN}"])
         self.assertEqual(self.server.failure_requests, [])
         # 成功但没条目：仍然推一个空批，留下 0 条的成功运行记录。
-        self.assertEqual(self.server.ingest_requests, [{"source": "bilibili", "items": []}])
+        self.assertEqual(
+            [(request["source"], request["items"]) for request in self.server.ingest_requests],
+            [("bilibili", [])],
+        )
+        self.assertRegex(self.server.ingest_requests[0]["startedAt"], r"^\d{4}-\d{2}-\d{2}T.*\.\d{3}Z$")
 
         calls = {call[2]: call for call in reach.calls()}
         self.assertEqual(
@@ -376,10 +392,6 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(
             calls["totalrank-term"],
             ["bilibili", "search", "totalrank-term", "--limit", "20", "--days", "30"],
-        )
-        self.assertEqual(
-            calls["default-term"],
-            ["bilibili", "search", "default-term", "--limit", "20", "--order", "stow", "--days", "30"],
         )
 
     def test_batches_at_most_500_and_maps_item_fields(self):
@@ -422,6 +434,11 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(self.server.failure_requests, [])
         self.assertEqual([len(request["items"]) for request in self.server.ingest_requests], [500, 1])
         self.assertTrue(all(len(request["items"]) <= 500 for request in self.server.ingest_requests))
+        # 同一轮拆成多批也要共用一个 startedAt；服务端据此聚合计数。
+        self.assertEqual(
+            len({request["startedAt"] for request in self.server.ingest_requests}),
+            1,
+        )
 
         first = self.server.ingest_requests[0]["items"][0]
         self.assertEqual(first["title"], "特殊视频")
@@ -453,6 +470,7 @@ class PusherTest(unittest.TestCase):
             bili_keyword(1, tag_id=1, term="bogus-term", order="bogus"),
             bili_keyword(2, tag_id=2, term="good"),
             bili_keyword(3, tag_id=3, term="missing"),
+            bili_keyword(4, tag_id=4, term="missing-order", order=None),
         ]
         self.start_server([make_config(keywords)])
         reach = self.make_reach(
@@ -470,9 +488,10 @@ class PusherTest(unittest.TestCase):
         self.assertIn("失败 1", summary)
         self.assertIn("字幕 0", summary)
         self.assertIn("未知排序", completed.stderr)
+        self.assertIn("缺少排序", completed.stderr)
         self.assertIn("NOT_FOUND", completed.stderr)
 
-        # 未知排序的关键词根本没调用 Agent-Reach，其他关键词照常跑。
+        # 排序缺失或未知的关键词都不调用 Agent-Reach，其他关键词照常跑。
         self.assertEqual(
             [call[2] for call in reach.calls() if call[1] == "search"],
             ["good", "missing"],
@@ -487,8 +506,10 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(failure["source"], "bilibili")
         self.assertIn("NOT_FOUND", failure["error"])
         self.assertIn("未知排序", failure["error"])
+        self.assertIn("缺少排序", failure["error"])
         self.assertIn("已入库 2 条", failure["error"])
-        self.assertTrue(failure["startedAt"].endswith("Z"))
+        # 失败上报复用成功入库的 startedAt，服务端才能聚合到同一轮。
+        self.assertEqual(failure["startedAt"], self.server.ingest_requests[0]["startedAt"])
 
     def test_unknown_tag_ids_refetches_config_and_retries_once(self):
         old_config = make_config([bili_keyword(7, tag_id=1, term="herdr")])
@@ -552,7 +573,11 @@ class PusherTest(unittest.TestCase):
             }
         )
 
-        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+        completed = self.run_pusher(
+            url=self.server.url,
+            bin_path=reach.bin,
+            env_overrides={"BILIBILI_SUBTITLE_MODE": "update"},
+        )
 
         summary = self.assert_one_summary_line(completed)
         self.assertIn("B站 成功", summary)
@@ -560,6 +585,10 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(self.server.failure_requests, [])
         # 两段式：先推不带字幕的基础条目，再用同一身份推一次带字幕的更新。
         self.assertEqual(len(self.server.ingest_requests), 2)
+        self.assertEqual(
+            self.server.ingest_requests[0]["startedAt"],
+            self.server.ingest_requests[1]["startedAt"],
+        )
         base = self.server.ingest_requests[0]
         self.assertEqual(base["source"], "bilibili")
         self.assertEqual(len(base["items"]), 1)
@@ -616,7 +645,11 @@ class PusherTest(unittest.TestCase):
             }
         )
 
-        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+        completed = self.run_pusher(
+            url=self.server.url,
+            bin_path=reach.bin,
+            env_overrides={"BILIBILI_SUBTITLE_MODE": "update"},
+        )
 
         summary = self.assert_one_summary_line(completed)
         self.assertIn("B站 失败", summary)
@@ -651,7 +684,11 @@ class PusherTest(unittest.TestCase):
             }
         )
 
-        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+        completed = self.run_pusher(
+            url=self.server.url,
+            bin_path=reach.bin,
+            env_overrides={"BILIBILI_SUBTITLE_MODE": "update"},
+        )
 
         summary = self.assert_one_summary_line(completed)
         self.assertIn("B站 成功", summary)
@@ -663,6 +700,191 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(len(self.server.ingest_requests[1]["items"]), 1)
         subtitle_calls = [call[:3] for call in reach.calls() if call[1] == "subtitle"]
         self.assertEqual(subtitle_calls, [["bilibili", "subtitle", video_url]])
+
+    def test_inline_subtitle_mode_attaches_transcripts_before_one_push(self):
+        keywords = [
+            bili_keyword(71, tag_id=1, term="内联甲"),
+            bili_keyword(72, tag_id=2, term="内联乙"),
+        ]
+        self.start_server([make_config(keywords)])
+        video_one = "https://www.bilibili.com/video/BV1"
+        video_two = "https://www.bilibili.com/video/BV2"
+        reach = self.make_reach(
+            {
+                "search:内联甲": reach_ok([bili_entry(1)]),
+                "search:内联乙": reach_ok([bili_entry(1), bili_entry(2)]),
+                f"subtitle:{video_one}": reach_ok([{"text": "第一条字幕"}]),
+                f"subtitle:{video_two}": reach_ok([{"text": "第二条字幕"}]),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 成功", summary)
+        self.assertIn("字幕 2", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        # inline 默认模式：所有字幕先取好，再一次性推送；同一条视频的两个条目共用字幕。
+        self.assertEqual(len(self.server.ingest_requests), 1)
+        items = self.server.ingest_requests[0]["items"]
+        self.assertEqual([item["externalId"] for item in items], ["BV1", "BV1", "BV2"])
+        self.assertEqual(
+            [item["transcript"] for item in items],
+            ["第一条字幕", "第一条字幕", "第二条字幕"],
+        )
+        self.assertEqual(
+            [call for call in reach.calls() if call[1] == "subtitle"],
+            [
+                ["bilibili", "subtitle", video_one],
+                ["bilibili", "subtitle", video_two],
+            ],
+        )
+
+    def test_subtitle_language_fallback_retries_with_available_language(self):
+        keyword = bili_keyword(74, tag_id=3, term="字幕语言回退")
+        self.start_server([make_config([keyword])])
+        video_url = "https://www.bilibili.com/video/BV1"
+        reach = self.make_reach(
+            {
+                "search:字幕语言回退": reach_ok([bili_entry(1)]),
+                f"subtitle:{video_url}": [
+                    reach_error(
+                        "NOT_FOUND",
+                        "ai-zh 没有字幕；available: zh-Hans, en-US",
+                    ),
+                    reach_ok([{"text": "回退语言的字幕"}]),
+                ],
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 成功", summary)
+        self.assertIn("字幕 1", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        # 先按默认 ai-zh 取，NOT_FOUND 后按 available 的第一个语言重试一次。
+        self.assertEqual(
+            [call for call in reach.calls() if call[1] == "subtitle"],
+            [
+                ["bilibili", "subtitle", video_url],
+                ["bilibili", "subtitle", video_url, "--language", "zh-Hans"],
+            ],
+        )
+        self.assertEqual(len(self.server.ingest_requests), 1)
+        self.assertEqual(
+            self.server.ingest_requests[0]["items"][0]["transcript"],
+            "回退语言的字幕",
+        )
+
+    def test_subtitle_language_retry_not_found_is_a_normal_result(self):
+        keyword = bili_keyword(75, tag_id=3, term="字幕重试无结果")
+        self.start_server([make_config([keyword])])
+        video_url = "https://www.bilibili.com/video/BV1"
+        reach = self.make_reach(
+            {
+                "search:字幕重试无结果": reach_ok([bili_entry(1)]),
+                f"subtitle:{video_url}": [
+                    reach_error("NOT_FOUND", "默认语言没有字幕；available: zh-Hans"),
+                    reach_error("NOT_FOUND", "zh-Hans 也没有字幕"),
+                ],
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 成功", summary)
+        self.assertIn("字幕 0", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        self.assertEqual(len(self.server.ingest_requests), 1)
+        self.assertNotIn("transcript", self.server.ingest_requests[0]["items"][0])
+        self.assertEqual(
+            len([call for call in reach.calls() if call[1] == "subtitle"]),
+            2,
+        )
+
+    def test_empty_subtitle_text_is_a_normal_result(self):
+        keyword = bili_keyword(76, tag_id=3, term="空字幕")
+        self.start_server([make_config([keyword])])
+        video_url = "https://www.bilibili.com/video/BV1"
+        reach = self.make_reach(
+            {
+                "search:空字幕": reach_ok([bili_entry(1)]),
+                f"subtitle:{video_url}": reach_ok([{"text": "   "}]),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 成功", summary)
+        self.assertIn("字幕 0", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        self.assertEqual(len(self.server.ingest_requests), 1)
+        self.assertNotIn("transcript", self.server.ingest_requests[0]["items"][0])
+
+    def test_invalid_entries_in_subtitle_update_are_reported(self):
+        keyword = bili_keyword(77, tag_id=3, term="字幕更新无效")
+        self.start_server([make_config([keyword])])
+
+        def responder(index, payload):
+            response = default_ingest_response(payload)
+            if index == 1:
+                response.update({"inserted": 0, "updated": 0, "invalid": 1})
+            return 200, response
+
+        self.server.ingest_responder = responder
+        video_url = "https://www.bilibili.com/video/BV1"
+        reach = self.make_reach(
+            {
+                "search:字幕更新无效": reach_ok([bili_entry(1)]),
+                f"subtitle:{video_url}": reach_ok([{"text": "会触发更新的字幕"}]),
+            }
+        )
+
+        completed = self.run_pusher(
+            url=self.server.url,
+            bin_path=reach.bin,
+            env_overrides={"BILIBILI_SUBTITLE_MODE": "update"},
+        )
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 失败", summary)
+        self.assertEqual(len(self.server.ingest_requests), 2)
+        self.assertEqual(len(self.server.failure_requests), 1)
+        self.assertIn("服务端判为无效 1 条", self.server.failure_requests[0]["error"])
+        self.assertIn("服务端判为无效 1 条", completed.stderr)
+
+    def test_update_mode_fetches_subtitles_only_for_accepted_batches(self):
+        keyword = bili_keyword(78, tag_id=3, term="批量字幕", fetch_limit=500)
+        self.start_server([make_config([keyword])])
+        entries = [bili_entry(index) for index in range(501)]
+
+        def responder(index, payload):
+            if index == 1:
+                return 500, {"error": "batch_rejected"}
+            return 200, default_ingest_response(payload)
+
+        self.server.ingest_responder = responder
+        reach = self.make_reach(
+            {"search:批量字幕": reach_ok(entries)},
+            defaults={"subtitle": reach_error("NOT_FOUND", "没有字幕")},
+        )
+
+        completed = self.run_pusher(
+            url=self.server.url,
+            bin_path=reach.bin,
+            env_overrides={"BILIBILI_SUBTITLE_MODE": "update"},
+        )
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 失败", summary)
+        # 第一批 500 条成功，第二批失败；只为成功批次里的 500 个网址取字幕。
+        subtitle_calls = [call for call in reach.calls() if call[1] == "subtitle"]
+        self.assertEqual(len(subtitle_calls), 500)
+        self.assertNotIn(entries[-1]["url"], {call[2] for call in subtitle_calls})
+        self.assertIn("已入库 500 条", self.server.failure_requests[0]["error"])
 
     def test_x_query_construction_and_item_mapping(self):
         keywords = [
@@ -829,6 +1051,59 @@ class PusherTest(unittest.TestCase):
         # 点赞数不是数字：不参与过滤，也不写进互动数据。
         self.assertEqual(items[3]["engagement"], {"view": 1234})
 
+    def test_x_no_items_upstream_broken_is_empty_success(self):
+        keyword = x_keyword(32, tag_id=7, term="没有结果")
+        self.start_server([make_config([keyword], xSearchIntervalSeconds=0)])
+        reach = self.make_reach(
+            {
+                "search:没有结果": reach_error(
+                    "UPSTREAM_BROKEN",
+                    "OpenCLI finished but returned no items",
+                )
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("X 成功", summary)
+        self.assertIn("采集 0 条", summary)
+        # 真实 Agent-Reach 用 UPSTREAM_BROKEN + "returned no items" 表示零结果，
+        # 这是成功而不是信源失败。
+        self.assertEqual(self.server.failure_requests, [])
+        self.assertEqual(len(self.server.ingest_requests), 1)
+        self.assertEqual(self.server.ingest_requests[0]["source"], "x")
+        self.assertEqual(self.server.ingest_requests[0]["items"], [])
+
+    def test_source_order_is_bilibili_then_x(self):
+        keywords = [
+            x_keyword(91, tag_id=1, term="x-first-in-config"),
+            bili_keyword(92, tag_id=2, term="bili-second-in-config"),
+        ]
+        self.start_server([make_config(keywords, xSearchIntervalSeconds=0)])
+        reach = self.make_reach(
+            {
+                "search:x-first-in-config": reach_ok([]),
+                "search:bili-second-in-config": reach_ok([]),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        self.assert_one_summary_line(completed)
+        # spec 要求依次采集 B站、X、公众号；不能按配置里的先后顺序跑。
+        self.assertEqual(
+            [call[:2] for call in reach.calls() if call[1] == "search"],
+            [
+                ["bilibili", "search"],
+                ["twitter", "search"],
+            ],
+        )
+        self.assertEqual(
+            [request["source"] for request in self.server.ingest_requests],
+            ["bilibili", "x"],
+        )
+
     def test_x_rate_limit_on_first_keyword_stops_all_later_searches(self):
         keywords = [
             x_keyword(41, tag_id=1, term="first"),
@@ -981,7 +1256,7 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(self.server.failure_requests, [])
         self.assertEqual(self.server.config_requests, ["Bearer client-token"])
 
-    def test_settings_precedence_env_then_dotenv_then_sources_json(self):
+    def test_settings_precedence_token_only_env_and_dotenv(self):
         self.start_server([make_config([bili_keyword(1, term="herdr")])])
         reach = self.make_reach({"search:herdr": reach_ok([])})
 
@@ -1010,7 +1285,7 @@ class PusherTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # 1) 环境变量令牌优先于 .env 和 sources.json；地址和执行文件来自 .env。
+        # 1) 环境变量令牌优先于 .env；地址和执行文件来自 .env。
         self.server.token = "env-token"
         completed = self.run_pusher(script=script, token="env-token")
         self.assert_one_summary_line(completed)
@@ -1022,7 +1297,7 @@ class PusherTest(unittest.TestCase):
         self.assert_one_summary_line(completed)
         self.assertEqual(self.server.config_requests[-1], "Bearer dotenv-token")
 
-        # 3) 没有 .env 时读取 sources.json 的同义键。
+        # 3) sources.json 可以给地址和执行文件，但里面的 ingestToken 必须被忽略。
         env_file.unlink()
         sources_file.write_text(
             json.dumps(
@@ -1034,10 +1309,17 @@ class PusherTest(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        self.server.token = "json-token"
+        config_calls_before = len(self.server.config_requests)
         completed = self.run_pusher(script=script, token=None)
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("缺少 INGEST_TOKEN", completed.stderr)
+        self.assertEqual(len(self.server.config_requests), config_calls_before)
+
+        # 4) 同一个 sources.json 配好地址/执行文件后，环境变量令牌照常工作。
+        self.server.token = "env-token"
+        completed = self.run_pusher(script=script, token="env-token")
         self.assert_one_summary_line(completed)
-        self.assertEqual(self.server.config_requests[-1], "Bearer json-token")
+        self.assertEqual(self.server.config_requests[-1], "Bearer env-token")
         self.assertEqual(self.server.failure_requests, [])
 
     def test_missing_token_exits_1_before_contacting_server(self):
@@ -1053,6 +1335,29 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 1)
         self.assertEqual(completed.stdout.strip(), "")
         self.assertIn("缺少 INGEST_TOKEN", completed.stderr)
+        self.assertEqual(self.server.config_requests, [])
+
+    def test_invalid_subtitle_mode_exits_1_before_contacting_server(self):
+        self.start_server([make_config([])])
+        reach = self.make_reach({})
+        repo = self.tmp / "bad-mode-repo"
+        (repo / "pusher").mkdir(parents=True)
+        script = repo / "pusher" / "push.py"
+        shutil.copy2(PUSH_PY, script)
+        (repo / "pusher" / "sources.json").write_text(
+            json.dumps({"bilibiliSubtitleMode": "sometimes"}),
+            encoding="utf-8",
+        )
+
+        completed = self.run_pusher(
+            script=script,
+            token=TOKEN,
+            url=self.server.url,
+            bin_path=reach.bin,
+        )
+
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("BILIBILI_SUBTITLE_MODE", completed.stderr)
         self.assertEqual(self.server.config_requests, [])
 
 

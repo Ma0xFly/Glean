@@ -1,5 +1,5 @@
 {
   "gleanUrl": "http://127.0.0.1:8791",
-  "ingestToken": "",
-  "agentReachBin": "agent-reach"
+  "agentReachBin": "agent-reach",
+  "bilibiliSubtitleMode": "inline"
 }
