@@ -7,6 +7,7 @@ import { createRequestHandler, type ServerBuild } from "react-router";
 import type { ViteDevServer } from "vite";
 import { createApp } from "./app.ts";
 import { openDatabase } from "./db.ts";
+import { createModelRunner } from "./model.ts";
 import { createServerHandler, isApiPath, type WebHandler } from "./request.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -22,6 +23,17 @@ const configuredPort = Number(process.env.PORT ?? 8791);
 const PORT = Number.isInteger(configuredPort) && configuredPort >= 0 && configuredPort <= 65_535 ? configuredPort : 8791;
 const DATABASE_PATH = path.resolve(process.cwd(), process.env.DATABASE_PATH?.trim() || "data/glean.db");
 const INGEST_TOKEN = process.env.INGEST_TOKEN;
+// 模型名和网关都从环境变量读，代码里不留真实地址或密钥；名字为空时整个 runner 不启动。
+const MAGPIE_BASE_URL = process.env.MAGPIE_BASE_URL?.trim() || "http://127.0.0.1:3425";
+const MODEL_SCREENING_NAME = process.env.MODEL_SCREENING_NAME?.trim() || "";
+const MODEL_SCORING_NAME = process.env.MODEL_SCORING_NAME?.trim() || "";
+const MAGPIE_API_KEY = process.env.MAGPIE_API_KEY?.trim() || undefined;
+
+/** 并发是进程级配置而不是设置表项；非法值回默认 2，范围 1–16。 */
+function readConcurrency(name: "MODEL_SCREENING_CONCURRENCY" | "MODEL_SCORING_CONCURRENCY"): number {
+  const value = Number(process.env[name] ?? "");
+  return Number.isInteger(value) && value >= 1 && value <= 16 ? value : 2;
+}
 
 const httpServer = createServer();
 const vite = await openVite(httpServer);
@@ -33,6 +45,19 @@ const app = createApp({
   ingestToken: INGEST_TOKEN,
   staticRoot: IS_PRODUCTION ? path.join(ROOT, "build/client") : undefined,
 });
+const modelRunner =
+  MODEL_SCREENING_NAME && MODEL_SCORING_NAME
+    ? createModelRunner({
+        db,
+        baseUrl: MAGPIE_BASE_URL,
+        screeningModel: MODEL_SCREENING_NAME,
+        scoringModel: MODEL_SCORING_NAME,
+        apiKey: MAGPIE_API_KEY,
+        screeningConcurrency: readConcurrency("MODEL_SCREENING_CONCURRENCY"),
+        scoringConcurrency: readConcurrency("MODEL_SCORING_CONCURRENCY"),
+      })
+    : undefined;
+modelRunner?.start();
 
 const nodeHandler = getRequestListener(createServerHandler(app, web));
 
@@ -68,12 +93,19 @@ function shutdown(signal: string): void {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(JSON.stringify({ level: "info", msg: "glean stopping", signal }));
-  httpServer.close(() => {
-    db.close();
-    void vite?.close().finally(() => process.exit(0));
-    if (!vite) process.exit(0);
-  });
-  httpServer.closeIdleConnections();
+  // 先停 runner：它会等当前在飞的模型请求结束，之后才允许关库。
+  void (async () => {
+    try {
+      await modelRunner?.stop();
+    } finally {
+      httpServer.close(() => {
+        db.close();
+        void vite?.close().finally(() => process.exit(0));
+        if (!vite) process.exit(0);
+      });
+      httpServer.closeIdleConnections();
+    }
+  })();
   setTimeout(() => process.exit(1), 5_000).unref();
 }
 process.on("SIGTERM", () => shutdown("SIGTERM"));

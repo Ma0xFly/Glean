@@ -1,5 +1,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Hono } from "hono";
+import { readModelSettings } from "./model-settings.ts";
+import {
+  readModelVerdict,
+  readModelVerdicts,
+  storedRejectionDetail,
+  type ModelJudgment,
+  type ModelScreening,
+} from "./model-verdict.ts";
 
 /** 信源和采集方式的取值由入库接口约束，这里保留原始字符串，展示层负责中文名。 */
 export const ITEM_SOURCES = ["bilibili", "x", "wechat", "manual"] as const;
@@ -52,6 +60,13 @@ export interface FeedItemDetail extends FeedItem {
   feedback: FeedFeedback | null;
   /** blocked / disliked / out_of_range / below_threshold；未淘汰为 null。 */
   rejectionReason: string | null;
+  /** 与条目当前内容哈希匹配的最近一次初筛；还没判断时为 null。 */
+  screening: ModelScreening | null;
+  /** 初筛主题下同内容哈希的最近一次打分。 */
+  judgment: ModelJudgment | null;
+  /** 初筛落选（广告概率达到当前阈值，或没有主题）；模板会把原因放进 rejectionDetail。 */
+  modelRejected: boolean;
+  rejectionDetail: string | null;
 }
 
 export interface FeedTopic {
@@ -73,6 +88,10 @@ export interface RejectedFeedFilter extends FeedFilter {
 
 export interface RejectedFeedItem extends FeedItem {
   rejectionReason: RejectionReason;
+  screening: ModelScreening | null;
+  judgment: ModelJudgment | null;
+  modelRejected: boolean;
+  rejectionDetail: string | null;
 }
 
 interface FeedRow {
@@ -105,19 +124,42 @@ interface LikedRow extends FeedRow {
 }
 
 interface RejectedRow extends FeedRow {
-  rejection_reason: RejectionReason;
+  rejection_reason: RejectionReason | null;
 }
 
 const ITEM_COLUMNS = `i.id, i.source, i.collection_method, i.search_term, i.collection_conditions,
   i.url, i.title, i.author, i.published_at, i.summary, i.content, i.transcript, i.engagement, i.rejection_reason`;
 
 /**
+ * 最新初筛（按内容哈希匹配）是否落选。带一个 threshold_is_ad_max 参数。
+ * 只看最新一行，避免旧提示词版本误伤刚用新提示词重筛通过的条目。
+ */
+function latestScreeningRejectedExpression(): string {
+  return `EXISTS (
+    SELECT 1 FROM model_screenings s
+    WHERE s.id = (
+      SELECT s2.id FROM model_screenings s2
+      WHERE s2.item_id = i.id AND s2.content_hash = i.content_hash
+      ORDER BY s2.judged_at DESC, s2.id DESC
+      LIMIT 1
+    )
+      AND (s.is_ad >= ? OR s.topic_id IS NULL)
+  )`;
+}
+
+/**
  * 新料只取「没有被任何筛选步骤淘汰、也还没有反馈」的条目。
  * 发布时间按 ISO 字符串比较（入库时已统一成 UTC）；未知时间排在最后，同时间用 id 倒序稳定排序。
  */
 export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
-  const clauses = ["i.rejection_reason IS NULL", "NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id)"];
-  const params: number[] = [];
+  const settings = readModelSettings(db);
+  const clauses = [
+    "i.rejection_reason IS NULL",
+    "NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id)",
+    // 模型还在排队或处理中的条目没有初筛行，照常留在新料里。
+    `NOT ${latestScreeningRejectedExpression()}`,
+  ];
+  const params: number[] = [settings.isAdMax];
   pushFilterClauses(clauses, params, filter);
 
   const rows = db
@@ -171,9 +213,24 @@ export function readLikedFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
  * 原因、信源、主题、标签都是可选收窄条件，互不覆盖。
  */
 export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): RejectedFeedItem[] {
-  const clauses = ["i.rejection_reason IS NOT NULL"];
+  const settings = readModelSettings(db);
+  const modelRejected = latestScreeningRejectedExpression();
+  const noUpFeedback = "NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id AND f.verdict = 'up')";
+  // 模型落选不写 items.rejection_reason，所以候选集既要包含已写原因的条目，
+  // 也要包含「最新初筛落选且没有 👍」的条目；两者都在读取时按当前阈值计算。
+  const clauses: string[] = [];
   const params: (string | number)[] = [];
-  if (filter.reason !== null) {
+  if (filter.reason === null) {
+    clauses.push(`(i.rejection_reason IS NOT NULL OR (${noUpFeedback} AND ${modelRejected}))`);
+    params.push(settings.isAdMax);
+  } else if (filter.reason === "below_threshold") {
+    clauses.push(
+      `(i.rejection_reason = 'below_threshold'
+        OR (i.rejection_reason IS NULL AND ${noUpFeedback} AND ${modelRejected}))`,
+    );
+    params.push(settings.isAdMax);
+  } else {
+    // 初筛广告/无主题的条目在列表里统一显示为 below_threshold，不会落到其它原因下。
     clauses.push("i.rejection_reason = ?");
     params.push(filter.reason);
   }
@@ -196,10 +253,32 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
     db,
     rows.map((row) => row.id),
   );
-  return rows.map((row) => ({
-    ...toFeedItem(row, tags.get(row.id) ?? []),
-    rejectionReason: row.rejection_reason,
-  }));
+  const verdicts = readModelVerdicts(
+    db,
+    rows.map((row) => row.id),
+  );
+  const items: RejectedFeedItem[] = [];
+  for (const row of rows) {
+    const verdict = verdicts.get(row.id) ?? {
+      screening: null,
+      judgment: null,
+      modelRejected: false,
+      rejectionDetail: null,
+    };
+    const rejectionReason = row.rejection_reason ?? (verdict.modelRejected ? ("below_threshold" as const) : null);
+    if (rejectionReason === null) continue;
+    if (filter.reason !== null && rejectionReason !== filter.reason) continue;
+    items.push({
+      ...toFeedItem(row, tags.get(row.id) ?? []),
+      rejectionReason,
+      screening: verdict.screening,
+      judgment: verdict.judgment,
+      modelRejected: verdict.modelRejected,
+      // 有明确写入的原因时，屏蔽、超出范围、点过 👎 的中文优先于模型原因。
+      rejectionDetail: storedRejectionDetail(row.rejection_reason) ?? verdict.rejectionDetail,
+    });
+  }
+  return items;
 }
 
 /** 主题/标签筛选对新料和值得读含义相同；抽出来避免两个视图的条件渐渐分叉。 */
@@ -228,6 +307,9 @@ export function readItemDetail(db: DatabaseSync, id: number): FeedItemDetail | n
   const feedback = db
     .prepare("SELECT verdict, reason, created_at FROM feedback WHERE item_id = ?")
     .get(id) as unknown as FeedbackRow | undefined;
+  const verdict = readModelVerdict(db, id);
+  // 模型落选只在读取时合成 below_threshold；有 👍 的条目明确不算落选，不合成原因。
+  const modelRejectionCounts = verdict.modelRejected && feedback?.verdict !== "up";
 
   return {
     ...toFeedItem(row, tags),
@@ -236,7 +318,12 @@ export function readItemDetail(db: DatabaseSync, id: number): FeedItemDetail | n
     feedback: feedback
       ? { verdict: feedback.verdict, reason: feedback.reason, createdAt: feedback.created_at }
       : null,
-    rejectionReason: row.rejection_reason,
+    rejectionReason: row.rejection_reason ?? (modelRejectionCounts ? "below_threshold" : null),
+    screening: verdict.screening,
+    judgment: verdict.judgment,
+    modelRejected: verdict.modelRejected,
+    rejectionDetail:
+      storedRejectionDetail(row.rejection_reason) ?? (modelRejectionCounts ? verdict.rejectionDetail : null),
   };
 }
 
