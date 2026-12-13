@@ -12,11 +12,14 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -27,6 +30,10 @@ DEFAULT_GLEAN_URL = "http://127.0.0.1:8791"
 DEFAULT_AGENT_REACH_BIN = "agent-reach"
 DEFAULT_WINDOW_DAYS = 30
 DEFAULT_FETCH_LIMIT = 20
+DEFAULT_X_KEYWORD_LIMIT = 6
+DEFAULT_X_SEARCH_INTERVAL_SECONDS = 30
+X_SEARCH_LIMIT = 20
+X_TITLE_MAX_CHARS = 120
 INGEST_MAX_ITEMS = 500
 
 CONFIG_TIMEOUT_SECONDS = 30
@@ -79,6 +86,20 @@ class Settings:
     glean_url: str
     ingest_token: str
     agent_reach_bin: str
+
+
+@dataclass(frozen=True)
+class XKeyword:
+    """一个 X 关键词准备好之后的搜索参数；条件保留配置原值用于入库。"""
+
+    keyword_id: int
+    tag_id: int
+    search_term: str
+    query: str
+    conditions: dict
+    # 只有数字下限和能解析的日期才参与客户端过滤；配置原值仍写进 conditions。
+    min_likes: int | float | None
+    since_date: date | None
 
 
 @dataclass
@@ -276,6 +297,15 @@ def _positive_int_or(value: object, default: int, field_name: str) -> int:
     return value
 
 
+def _non_negative_int_or(value: object, default: int, field_name: str) -> int:
+    """搜索间隔允许 0（测试和手动跑时不想等）；缺失才用默认值。"""
+    if value is None:
+        return default
+    if not _is_int(value) or value < 0:
+        raise ValueError(f"{field_name} 必须是非负整数")
+    return value
+
+
 def run_agent_reach(bin_path: str, args: list[str]) -> dict:
     try:
         completed = subprocess.run(
@@ -419,7 +449,11 @@ def fetch_bilibili_transcript(url: str, settings: Settings) -> str | None:
     return text
 
 
-def collect_bilibili(keywords: list[dict], settings: Settings) -> tuple[list[dict], list[str]]:
+def collect_bilibili(
+    keywords: list[dict], config: dict, settings: Settings
+) -> tuple[list[dict], list[str]]:
+    # X 需要配置里的节流参数，寄存器统一了签名；B站 只用关键词自己的字段。
+    del config
     items: list[dict] = []
     errors: list[str] = []
     for keyword in keywords:
@@ -439,8 +473,256 @@ def collect_bilibili(keywords: list[dict], settings: Settings) -> tuple[list[dic
     return items, errors
 
 
-# 信源采集器注册表：#12 增加 X 时在这里登记，推送、重试和失败上报都能复用。
-SOURCE_COLLECTORS = {"bilibili": collect_bilibili}
+def _optional_config_value(value: object) -> object | None:
+    """minLikes/sinceDate 的「有值」口径：None 和空串都算没设置。"""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    return value
+
+
+def prepare_x_keyword(keyword: dict) -> XKeyword:
+    keyword_id = _require_positive_int(keyword, "keywordId")
+    tag_id = _require_positive_int(keyword, "tagId")
+    search_term = keyword.get("searchTerm")
+    if not isinstance(search_term, str) or not search_term.strip():
+        raise ValueError("searchTerm 为空")
+
+    min_likes = _optional_config_value(keyword.get("minLikes"))
+    since_date = _optional_config_value(keyword.get("sinceDate"))
+    query_parts = [search_term]
+    if min_likes is not None:
+        query_parts.append(f"min_faves:{min_likes}")
+    if since_date is not None:
+        query_parts.append(f"since:{since_date}")
+    return XKeyword(
+        keyword_id=keyword_id,
+        tag_id=tag_id,
+        search_term=search_term,
+        query=" ".join(query_parts),
+        conditions={"minLikes": min_likes, "sinceDate": since_date},
+        min_likes=min_likes if _is_number(min_likes) else None,
+        since_date=_parse_x_since_date(since_date),
+    )
+
+
+def _parse_x_since_date(value: object) -> date | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).date()
+    except ValueError:
+        return None
+
+
+def parse_x_published_at(value: object) -> datetime | None:
+    """X 的发布时间形如 Wed Dec 02 12:31:41 +0000 2026；解析不了就当未知。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = parsedate_to_datetime(value.strip())
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _x_id_from_url(url: str) -> str | None:
+    path = urlparse(url).path.rstrip("/")
+    last = path.rsplit("/", 1)[-1].strip()
+    return last or None
+
+
+def _x_external_id(raw: dict, url: str) -> object | None:
+    value = raw.get("id")
+    if isinstance(value, str) and value.strip():
+        return value
+    if _is_int(value):
+        return value
+    return _x_id_from_url(url)
+
+
+def _x_like_count(raw: dict) -> int | float | None:
+    for name in ("like_count", "likes"):
+        value = raw.get(name)
+        if _is_number(value):
+            return value
+    return None
+
+
+def _x_view_count(raw: dict) -> int | None:
+    value = raw.get("views")
+    if _is_int(value):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def _x_title(text: object, author: str | None, external_id: object | None) -> str:
+    if isinstance(text, str):
+        # 有的正文以空行开头，取第一段有内容的行，避免标题为空被服务端判无效。
+        for line in text.splitlines():
+            line = line.strip()
+            if line:
+                return line[:X_TITLE_MAX_CHARS]
+    if author:
+        return f"@{author.lstrip('@')}"
+    if external_id is not None:
+        return f"X 帖子 {external_id}"
+    return "X 帖子"
+
+
+def x_entry_is_allowed(entry: object, x_keyword: XKeyword) -> bool:
+    """X 的 min_faves:/since: 不完全生效，取回后再按可得的数据筛一遍。
+
+    点赞数或发布时间缺失/解析不了时保留：未知不等于不达标。
+    """
+    if not isinstance(entry, dict):
+        return True
+    raw = entry.get("raw") if isinstance(entry.get("raw"), dict) else {}
+    like_count = _x_like_count(raw)
+    if (
+        x_keyword.min_likes is not None
+        and like_count is not None
+        and like_count < x_keyword.min_likes
+    ):
+        return False
+    if x_keyword.since_date is not None:
+        published = parse_x_published_at(entry.get("published_at"))
+        if published is not None and published.date() < x_keyword.since_date:
+            return False
+    return True
+
+
+def build_x_item(entry: object, x_keyword: XKeyword) -> dict:
+    if not isinstance(entry, dict):
+        raise ValueError("条目不是 JSON 对象")
+    url = entry.get("url")
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("缺少 url")
+
+    raw = entry.get("raw") if isinstance(entry.get("raw"), dict) else {}
+    text = entry.get("text") if isinstance(entry.get("text"), str) else None
+    author_value = entry.get("author")
+    author = author_value.strip() if isinstance(author_value, str) and author_value.strip() else None
+    external_id = _x_external_id(raw, url)
+
+    engagement: dict[str, object] = {}
+    like_count = _x_like_count(raw)
+    if like_count is not None:
+        engagement["like"] = like_count
+    views = _x_view_count(raw)
+    if views is not None:
+        engagement["view"] = views
+
+    published = parse_x_published_at(entry.get("published_at"))
+    return {
+        "title": _x_title(text, author, external_id),
+        "url": url,
+        "author": author,
+        "publishedAt": published.strftime("%Y-%m-%dT%H:%M:%SZ") if published else None,
+        "summary": text if text is not None and text.strip() else None,
+        "engagement": engagement,
+        "externalId": external_id,
+        "collectionMethod": "keyword",
+        "searchTerm": x_keyword.search_term,
+        "collectionConditions": dict(x_keyword.conditions),
+        "tagIds": [x_keyword.tag_id],
+        "keywordId": x_keyword.keyword_id,
+    }
+
+
+def fetch_x_keyword(x_keyword: XKeyword, settings: Settings) -> tuple[list[dict], list[str]]:
+    envelope = run_agent_reach(
+        settings.agent_reach_bin,
+        ["twitter", "search", x_keyword.query, "--limit", str(X_SEARCH_LIMIT)],
+    )
+    entries = envelope.get("items")
+    if not isinstance(entries, list):
+        raise RuntimeError("Agent-Reach 成功响应缺少 items 数组")
+
+    items: list[dict] = []
+    problems: list[str] = []
+    for index, entry in enumerate(entries):
+        if not x_entry_is_allowed(entry, x_keyword):
+            continue
+        try:
+            items.append(build_x_item(entry, x_keyword))
+        except ValueError as exc:
+            problems.append(f"第 {index + 1} 条无效：{exc}")
+    return items, problems
+
+
+def collect_x(keywords: list[dict], config: dict, settings: Settings) -> tuple[list[dict], list[str]]:
+    keyword_limit = _positive_int_or(
+        config.get("xKeywordLimit"), DEFAULT_X_KEYWORD_LIMIT, "xKeywordLimit"
+    )
+    interval = _non_negative_int_or(
+        config.get("xSearchIntervalSeconds"),
+        DEFAULT_X_SEARCH_INTERVAL_SECONDS,
+        "xSearchIntervalSeconds",
+    )
+    selected = keywords
+    if len(keywords) > keyword_limit:
+        log_warning(
+            f"X 关键词共 {len(keywords)} 个，超过上限 {keyword_limit} 个，"
+            f"只取前 {keyword_limit} 个，其余 {len(keywords) - keyword_limit} 个本轮跳过"
+        )
+        selected = keywords[:keyword_limit]
+
+    items: list[dict] = []
+    errors: list[str] = []
+    searched = 0
+    for keyword in selected:
+        label = f"#{keyword.get('keywordId')}「{keyword.get('searchTerm')}」"
+        try:
+            x_keyword = prepare_x_keyword(keyword)
+        except Exception as exc:
+            message = f"关键词 {label}：{exc}"
+            log_error(message)
+            errors.append(message)
+            continue
+
+        # 只在两次真正发起的搜索之间等待；第一次之前和最后一次之后都不等。
+        if searched:
+            time.sleep(interval)
+        searched += 1
+
+        try:
+            keyword_items, problems = fetch_x_keyword(x_keyword, settings)
+        except AgentReachError as exc:
+            if exc.code == "RATE_LIMITED":
+                # 第一次限流就停掉本轮 X：继续搜只会加重限流，后面的关键词留给下一轮。
+                message = f"关键词 {label}：X 搜索限流，停止本轮采集（{exc}）"
+                log_error(message)
+                errors.append(message)
+                break
+            message = f"关键词 {label}：{exc}"
+            log_error(message)
+            errors.append(message)
+            continue
+        except Exception as exc:
+            message = f"关键词 {label}：{exc}"
+            log_error(message)
+            errors.append(message)
+            continue
+        items.extend(keyword_items)
+        for problem in problems:
+            message = f"关键词 {label}：{problem}"
+            log_error(message)
+            errors.append(message)
+    return items, errors
+
+
+# 信源采集器注册表：推送、重试和失败上报都复用这里。
+SOURCE_COLLECTORS = {"bilibili": collect_bilibili, "x": collect_x}
 
 # 字幕只在支持的信源上取；X 没有字幕概念，不在这里登记。
 TRANSCRIPT_FETCHERS = {"bilibili": fetch_bilibili_transcript}
@@ -606,7 +888,7 @@ def fetch_transcript_updates(
 def run_source(source: str, keywords: list[dict], config: dict, settings: Settings) -> SourceStats:
     stats = SourceStats(source=source)
     try:
-        items, errors = SOURCE_COLLECTORS[source](keywords, settings)
+        items, errors = SOURCE_COLLECTORS[source](keywords, config, settings)
     except Exception as exc:
         message = f"采集异常：{exc}"
         log_error(message)

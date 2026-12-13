@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -75,6 +76,54 @@ def reach_ok(items):
 
 def reach_error(code, message="出错了"):
     return {"ok": False, "error": {"code": code, "message": message}}
+
+
+_MISSING = object()
+
+
+def x_keyword(keyword_id, tag_id=10, term="herdr", min_likes=None, since_date=None):
+    return {
+        "keywordId": keyword_id,
+        "topicId": 1,
+        "topic": "AI 使用",
+        "tagId": tag_id,
+        "tag": "X 标签",
+        "source": "x",
+        "searchTerm": term,
+        "minLikes": min_likes,
+        "sinceDate": since_date,
+    }
+
+
+def x_entry(
+    index,
+    *,
+    text="X 帖子正文",
+    author="alice",
+    published_at="Wed Dec 02 12:31:41 +0000 2026",
+    like_count=10,
+    views="1234",
+    likes=_MISSING,
+    raw_id=_MISSING,
+    url=None,
+):
+    raw = {}
+    if raw_id is not _MISSING:
+        raw["id"] = raw_id
+    if like_count is not _MISSING:
+        raw["like_count"] = like_count
+    if likes is not _MISSING:
+        raw["likes"] = likes
+    if views is not _MISSING:
+        raw["views"] = views
+    return {
+        "title": None,
+        "url": url or f"https://x.com/alice/status/{index}",
+        "author": author,
+        "published_at": published_at,
+        "text": text,
+        "raw": raw,
+    }
 
 
 def default_ingest_response(payload):
@@ -614,6 +663,308 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(len(self.server.ingest_requests[1]["items"]), 1)
         subtitle_calls = [call[:3] for call in reach.calls() if call[1] == "subtitle"]
         self.assertEqual(subtitle_calls, [["bilibili", "subtitle", video_url]])
+
+    def test_x_query_construction_and_item_mapping(self):
+        keywords = [
+            x_keyword(21, tag_id=5, term="herdr ai", min_likes=100, since_date="2026-11-01"),
+            x_keyword(22, tag_id=6, term="omarchy"),
+        ]
+        self.start_server([make_config(keywords, xSearchIntervalSeconds=0)])
+        long_line = "标题" * 80  # 160 字，验证标题截到 120 字
+        rich = x_entry(
+            1,
+            text=f"{long_line}\n第二行",
+            author="alice",
+            published_at="Wed Dec 02 12:31:41 +0000 2026",
+            like_count=150,
+            views="12345",
+            raw_id="raw-id-1",
+            url="https://x.com/alice/status/111",
+        )
+        empty_text = x_entry(
+            2,
+            text="",
+            author="bob",
+            published_at="Fri Nov 27 20:42:18 +0000 2026",
+            like_count=7,
+            views="88",
+            raw_id="raw-id-2",
+        )
+        anonymous = x_entry(
+            3,
+            text="   ",
+            author=None,
+            published_at="Tue Dec 01 01:02:03 +0800 2026",
+            like_count=3,
+            views=_MISSING,
+            raw_id="999",
+            url="https://x.com/someone/status/333",
+        )
+        reach = self.make_reach(
+            {
+                "search:herdr ai min_faves:100 since:2026-11-01": reach_ok([rich]),
+                "search:omarchy": reach_ok([empty_text, anonymous]),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("X 成功", summary)
+        self.assertIn("采集 3 条", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        search_calls = [call for call in reach.calls() if call[1] == "search"]
+        self.assertEqual(
+            search_calls,
+            [
+                ["twitter", "search", "herdr ai min_faves:100 since:2026-11-01", "--limit", "20"],
+                ["twitter", "search", "omarchy", "--limit", "20"],
+            ],
+        )
+
+        items = [item for request in self.server.ingest_requests for item in request["items"]]
+        self.assertEqual(len(items), 3)
+        first = items[0]
+        self.assertEqual(first["title"], long_line[:120])
+        self.assertEqual(first["summary"], f"{long_line}\n第二行")
+        self.assertEqual(first["author"], "alice")
+        self.assertEqual(first["url"], "https://x.com/alice/status/111")
+        self.assertEqual(first["publishedAt"], "2026-12-02T12:31:41Z")
+        self.assertEqual(first["externalId"], "raw-id-1")
+        self.assertEqual(first["engagement"], {"like": 150, "view": 12345})
+        self.assertEqual(first["collectionMethod"], "keyword")
+        self.assertEqual(first["searchTerm"], "herdr ai")
+        self.assertEqual(first["collectionConditions"], {"minLikes": 100, "sinceDate": "2026-11-01"})
+        self.assertEqual(first["tagIds"], [5])
+        self.assertEqual(first["keywordId"], 21)
+
+        second = items[1]
+        self.assertEqual(second["title"], "@bob")
+        self.assertIsNone(second["summary"])
+        self.assertEqual(second["publishedAt"], "2026-11-27T20:42:18Z")
+        self.assertEqual(second["engagement"], {"like": 7, "view": 88})
+        self.assertEqual(second["searchTerm"], "omarchy")
+        self.assertEqual(second["collectionConditions"], {"minLikes": None, "sinceDate": None})
+        self.assertEqual(second["tagIds"], [6])
+        self.assertEqual(second["keywordId"], 22)
+
+        third = items[2]
+        self.assertEqual(third["title"], "X 帖子 999")
+        self.assertIsNone(third["author"])
+        self.assertIsNone(third["summary"])
+        # +0800 的发布时间也归一到 UTC。
+        self.assertEqual(third["publishedAt"], "2026-11-30T17:02:03Z")
+        self.assertEqual(third["engagement"], {"like": 3})
+        self.assertEqual(third["externalId"], "999")
+
+    def test_x_filters_below_min_likes_and_older_than_since(self):
+        keyword = x_keyword(31, tag_id=7, term="filter", min_likes=100, since_date="2026-11-15")
+        self.start_server([make_config([keyword], xSearchIntervalSeconds=0)])
+        entries = [
+            # 正好等于下限、正好在起始日：都保留。
+            x_entry(
+                1,
+                text="边界内的帖子",
+                like_count=100,
+                published_at="Sun Nov 15 00:00:00 +0000 2026",
+            ),
+            x_entry(
+                2,
+                text="点赞不够",
+                like_count=99,
+                published_at="Sun Dec 06 00:00:00 +0000 2026",
+            ),
+            x_entry(
+                3,
+                text="发布日期太早",
+                like_count=500,
+                published_at="Tue Nov 10 00:00:00 +0000 2026",
+            ),
+            x_entry(
+                4,
+                text="日期解析不了",
+                like_count=200,
+                published_at="不是日期",
+                raw_id=_MISSING,
+            ),
+            x_entry(
+                5,
+                text="点赞数缺失",
+                like_count=_MISSING,
+                likes=120,
+                published_at="Sun Dec 06 00:00:00 +0000 2026",
+                raw_id=_MISSING,
+            ),
+            x_entry(
+                6,
+                text="点赞数不是数字",
+                like_count="很多",
+                published_at="Sun Dec 06 00:00:00 +0000 2026",
+                raw_id=_MISSING,
+            ),
+        ]
+        reach = self.make_reach(
+            {"search:filter min_faves:100 since:2026-11-15": reach_ok(entries)},
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("X 成功", summary)
+        self.assertIn("采集 4 条", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        items = self.server.ingest_requests[0]["items"]
+        self.assertEqual(len(items), 4)
+        # 低于下限、早于起始日的条目被丢掉；未知点赞/未知日期保留。
+        self.assertEqual([item["externalId"] for item in items], ["1", "4", "5", "6"])
+        self.assertEqual([item["title"] for item in items], [
+            "边界内的帖子",
+            "日期解析不了",
+            "点赞数缺失",
+            "点赞数不是数字",
+        ])
+        self.assertIsNone(items[1]["publishedAt"])
+        # 缺 like_count 时回落到 raw.likes，并且参与下限判断。
+        self.assertEqual(items[2]["engagement"], {"like": 120, "view": 1234})
+        # 点赞数不是数字：不参与过滤，也不写进互动数据。
+        self.assertEqual(items[3]["engagement"], {"view": 1234})
+
+    def test_x_rate_limit_on_first_keyword_stops_all_later_searches(self):
+        keywords = [
+            x_keyword(41, tag_id=1, term="first"),
+            x_keyword(42, tag_id=2, term="second"),
+            x_keyword(43, tag_id=3, term="third"),
+        ]
+        self.start_server([make_config(keywords, xSearchIntervalSeconds=0)])
+        reach = self.make_reach(
+            {
+                "search:first": reach_error("RATE_LIMITED", "API rate limit exceeded"),
+                "search:second": reach_ok([x_entry(2)]),
+                "search:third": reach_ok([x_entry(3)]),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("X 失败", summary)
+        self.assertIn("采集 0 条", summary)
+        # 第一次限流就停止本轮 X：后面的关键词一个都不搜。
+        self.assertEqual(
+            [call for call in reach.calls() if call[1] == "search"],
+            [["twitter", "search", "first", "--limit", "20"]],
+        )
+        # 没有条目时不推空批，只上报失败，避免成功记录盖住失败。
+        self.assertEqual(self.server.ingest_requests, [])
+        self.assertEqual(len(self.server.failure_requests), 1)
+        failure = self.server.failure_requests[0]
+        self.assertEqual(failure["source"], "x")
+        self.assertIn("限流", failure["error"])
+        self.assertIn("RATE_LIMITED", failure["error"])
+        self.assertIn("API rate limit exceeded", failure["error"])
+        self.assertIn("已入库 0 条", failure["error"])
+        self.assertIn("限流", completed.stderr)
+        self.assertIn("RATE_LIMITED", completed.stderr)
+
+    def test_x_rate_limit_after_collected_items_keeps_them(self):
+        keywords = [
+            x_keyword(44, tag_id=1, term="first"),
+            x_keyword(45, tag_id=2, term="second"),
+            x_keyword(46, tag_id=3, term="third"),
+        ]
+        self.start_server([make_config(keywords, xSearchIntervalSeconds=0)])
+        reach = self.make_reach(
+            {
+                "search:first": reach_ok([x_entry(1)]),
+                "search:second": reach_error("RATE_LIMITED", "rate limited"),
+                "search:third": reach_ok([x_entry(3)]),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("X 失败", summary)
+        self.assertIn("采集 1 条", summary)
+        # 已经取到的条目照常入库，失败上报里写明已入库条数。
+        self.assertEqual([item["externalId"] for item in self.server.ingest_requests[0]["items"]], ["1"])
+        self.assertEqual(
+            [call[2] for call in reach.calls() if call[1] == "search"],
+            ["first", "second"],
+        )
+        failure = self.server.failure_requests[0]
+        self.assertIn("限流", failure["error"])
+        self.assertIn("已入库 1 条", failure["error"])
+
+    def test_x_non_rate_limit_error_does_not_stop_later_keywords(self):
+        keywords = [
+            x_keyword(47, tag_id=1, term="broken"),
+            x_keyword(48, tag_id=2, term="good"),
+            x_keyword(49, tag_id=3, term="after"),
+        ]
+        self.start_server([make_config(keywords, xSearchIntervalSeconds=0)])
+        reach = self.make_reach(
+            {
+                "search:broken": reach_error("TIMEOUT", "搜索超时"),
+                "search:good": reach_ok([x_entry(2)]),
+                "search:after": reach_ok([x_entry(3)]),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("X 失败", summary)
+        self.assertIn("采集 2 条", summary)
+        self.assertEqual(
+            [call[2] for call in reach.calls() if call[1] == "search"],
+            ["broken", "good", "after"],
+        )
+        self.assertEqual(len(self.server.ingest_requests[0]["items"]), 2)
+        failure = self.server.failure_requests[0]
+        self.assertIn("TIMEOUT", failure["error"])
+        self.assertIn("搜索超时", failure["error"])
+        self.assertIn("已入库 2 条", failure["error"])
+
+    def test_x_keyword_limit_warns_and_searches_only_first_keywords(self):
+        keywords = [x_keyword(50 + index, tag_id=index, term=f"term{index}") for index in range(1, 9)]
+        self.start_server(
+            [make_config(keywords, xSearchIntervalSeconds=0, xKeywordLimit=6)]
+        )
+        reach = self.make_reach({}, defaults={"search": reach_ok([])})
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("X 成功", summary)
+        # 只搜前 6 个关键词，后面的完全不调用 Agent-Reach。
+        self.assertEqual(
+            [call[2] for call in reach.calls() if call[1] == "search"],
+            [f"term{index}" for index in range(1, 7)],
+        )
+        self.assertIn("超过上限 6", completed.stderr)
+        self.assertIn("只取前 6", completed.stderr)
+
+    def test_x_search_interval_zero_between_searches(self):
+        keywords = [
+            x_keyword(61, tag_id=1, term="第一个"),
+            x_keyword(62, tag_id=2, term="第二个"),
+        ]
+        self.start_server([make_config(keywords, xSearchIntervalSeconds=0)])
+        reach = self.make_reach({}, defaults={"search": reach_ok([])})
+
+        started = time.monotonic()
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+        elapsed = time.monotonic() - started
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("X 成功", summary)
+        self.assertEqual(
+            [call[2] for call in reach.calls() if call[1] == "search"],
+            ["第一个", "第二个"],
+        )
+        # 间隔设为 0 就不能再等默认的 30 秒；两次搜索之间只 sleep(0)。
+        self.assertLess(elapsed, 20)
 
     def test_config_fetch_failure_exits_1_without_collection(self):
         self.start_server([make_config([])], token="server-token")
