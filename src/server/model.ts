@@ -586,19 +586,31 @@ function mapJudgmentRow(row: JudgmentRow): JudgmentRecord {
 const JUDGMENT_COLUMNS = `id, item_id, topic_id, content_hash, interest_fit, actionability, is_ad,
   reason, highlights, prompt_version, interest_profile_version, model, judged_at`;
 
-function findJudgmentForContent(db: DatabaseSync, itemId: number, topicId: number, contentHash: string): JudgmentRecord | null {
+function findJudgmentByIdentity(
+  db: DatabaseSync,
+  itemId: number,
+  topicId: number,
+  contentHash: string,
+  promptVersion: number,
+  interestProfileVersion: number,
+  model: string,
+): JudgmentRecord | null {
   const row = db
     .prepare(
       `SELECT ${JUDGMENT_COLUMNS} FROM model_judgments
        WHERE item_id = ? AND topic_id = ? AND content_hash = ?
-       ORDER BY judged_at DESC, id DESC LIMIT 1`,
+         AND prompt_version = ? AND interest_profile_version = ? AND model = ?`,
     )
-    .get(itemId, topicId, contentHash) as unknown as JudgmentRow | undefined;
+    .get(itemId, topicId, contentHash, promptVersion, interestProfileVersion, model) as unknown as
+    | JudgmentRow
+    | undefined;
   return row ? mapJudgmentRow(row) : null;
 }
 
 /**
- * 对单条条目按给定主题打一次分。同一内容、主题已有打分时直接复用（不按提示词版本重判）。
+ * 对单条条目按给定主题打一次分。只复用完整身份（内容、主题、提示词版本、
+ * 画像版本、模型）相同的 judgment；评测换提示词或模型后会重新调用并另存一行。
+ * 线上 runner 另有「同内容同主题有任意 judgment 就跳过」的门槛，所以不会自动重判旧条目。
  * 初筛没有选出主题时返回 null，调用方不应把它排进打分队列。
  */
 export async function scoreItem(
@@ -616,15 +628,23 @@ export async function scoreItem(
     throw new ModelCallError(`条目 ${itemId} 的内容已变化，旧初筛不能用于打分`);
   }
 
-  const existing = findJudgmentForContent(db, item.id, screening.topicId, item.content_hash);
-  if (existing) return existing;
-
   const topic = db
     .prepare("SELECT id, name, interest_profile, interest_profile_version FROM topics WHERE id = ?")
     .get(screening.topicId) as unknown as TopicRow | undefined;
   if (!topic) return null;
 
   const settings = readModelSettings(db);
+  const existing = findJudgmentByIdentity(
+    db,
+    item.id,
+    topic.id,
+    item.content_hash,
+    settings.scoringPromptVersion,
+    topic.interest_profile_version,
+    options.scoringModel,
+  );
+  if (existing) return existing;
+
   const feedbackReasons = readRecentFeedbackReasons(db);
   const system = buildScoringSystemPrompt(settings.scoringPrompt, topic, feedbackReasons);
   const response = await postJson(
@@ -679,7 +699,15 @@ export async function scoreItem(
     options.scoringModel,
   );
 
-  const saved = findJudgmentForContent(db, item.id, topic.id, item.content_hash);
+  const saved = findJudgmentByIdentity(
+    db,
+    item.id,
+    topic.id,
+    item.content_hash,
+    settings.scoringPromptVersion,
+    topic.interest_profile_version,
+    options.scoringModel,
+  );
   if (!saved) throw new ModelCallError("打分结果写入后读不回来");
   return saved;
 }
@@ -898,6 +926,8 @@ export function createModelRunner(options: ModelRunnerOptions): ModelRunner {
 
   function scoringCandidates(limit: number): ScoringCandidate[] {
     const settings = readModelSettings(db);
+    // 线上不自动重判旧条目：同 item+topic+内容哈希只要有过任意版本的 judgment 就跳过。
+    // scoreItem 按完整身份复用只服务评测重跑（换提示词/模型后另存一行）。
     const rows = db
       .prepare(
         `SELECT i.id, i.content_hash, s.topic_id, s.is_ad, t.interest_profile_version
