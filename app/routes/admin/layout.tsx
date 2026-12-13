@@ -17,6 +17,7 @@ interface NavEntry {
 const ENTRIES: NavEntry[] = [
   { to: "/admin/config", label: "主题、标签与关键词", group: "配置" },
   { to: "/admin/rules", label: "屏蔽规则", group: "筛选" },
+  { to: "/admin/model", label: "模型判断", group: "筛选" },
   { to: "/admin/runs", label: "运行状态", group: "采集" },
 ];
 

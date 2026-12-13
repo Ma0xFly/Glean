@@ -164,12 +164,37 @@ export function DayList<Item extends FeedItem>({
   );
 }
 
-export function feedHref(topicId: number | null, tagId: number | null): string {
+/**
+ * 值得读按排序分排会跨日期，不能套日期分组；这里复用同一张卡片和时间轴槽位，
+ * 只是不插日期标头，顺序完全由服务端的排序决定。
+ */
+export function FeedList<Item extends FeedItem>({
+  items,
+  footer,
+  badge,
+}: {
+  items: Item[];
+  footer?: (item: Item) => ReactNode;
+  badge?: (item: Item) => ReactNode;
+}) {
+  return (
+    <ol className="divide-y divide-line-soft lg:divide-y-0">
+      {items.map((item) => (
+        <TimelineSlot key={item.id} at={item.publishedAt}>
+          <FeedCard item={item} footer={footer?.(item)} badge={badge?.(item)} />
+        </TimelineSlot>
+      ))}
+    </ol>
+  );
+}
+
+/** 新料和值得读共用筛选条；basePath 让链接留在当前页面而不是跳回首页。 */
+export function feedHref(topicId: number | null, tagId: number | null, basePath = "/"): string {
   const params = new URLSearchParams();
   if (topicId !== null) params.set("topicId", String(topicId));
   if (tagId !== null) params.set("tagId", String(tagId));
   const query = params.toString();
-  return query ? `/?${query}` : "/";
+  return query ? `${basePath}?${query}` : basePath;
 }
 
 const PILL =
@@ -198,20 +223,22 @@ export function FeedFilters({
   topics,
   topicId,
   tagId,
+  basePath = "/",
 }: {
   topics: FeedTopic[];
   topicId: number | null;
   tagId: number | null;
+  basePath?: string;
 }) {
   const filtered = topicId !== null || tagId !== null;
   return (
     <div className="scrollbar-none flex items-center gap-1.5 overflow-x-auto pb-1 pt-1">
       <span className="shrink-0 pr-1 text-[12px] text-ink-4">主题</span>
-      <FilterPill to={feedHref(null, null)} active={!filtered}>
+      <FilterPill to={feedHref(null, null, basePath)} active={!filtered}>
         全部
       </FilterPill>
       {topics.map((topic) => (
-        <FilterPill key={topic.id} to={feedHref(topic.id, null)} active={topicId === topic.id}>
+        <FilterPill key={topic.id} to={feedHref(topic.id, null, basePath)} active={topicId === topic.id}>
           {topic.name}
         </FilterPill>
       ))}
@@ -219,14 +246,14 @@ export function FeedFilters({
       <span className="mx-1.5 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
 
       <span className="shrink-0 pr-1 text-[12px] text-ink-4">标签</span>
-      <FilterPill to={feedHref(topicId, null)} active={false}>
+      <FilterPill to={feedHref(topicId, null, basePath)} active={false}>
         全部标签
       </FilterPill>
       {tagGroups(topics, topicId).flatMap((topic) =>
         topic.tags.map((tag) => (
           <FilterPill
             key={tag.id}
-            to={feedHref(topic.id, tag.id)}
+            to={feedHref(topic.id, tag.id, basePath)}
             active={tagId === tag.id}
           >
             {topicId === null ? `${topic.name} · ${tag.name}` : tag.name}
@@ -242,10 +269,12 @@ export function ActiveFilterChips({
   topics,
   topicId,
   tagId,
+  basePath = "/",
 }: {
   topics: FeedTopic[];
   topicId: number | null;
   tagId: number | null;
+  basePath?: string;
 }) {
   const topic = topics.find((entry) => entry.id === topicId) ?? null;
   const tag = topics.flatMap((entry) => entry.tags).find((entry) => entry.id === tagId) ?? null;
@@ -255,7 +284,7 @@ export function ActiveFilterChips({
     <div className="flex flex-wrap gap-2 py-2.5">
       {topic ? (
         <Link
-          to={feedHref(null, null)}
+          to={feedHref(null, null, basePath)}
           aria-label={`取消主题筛选：${topic.name}`}
           className="inline-flex min-h-8 items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-[12.5px] font-medium text-accent"
         >
@@ -265,7 +294,7 @@ export function ActiveFilterChips({
       ) : null}
       {tag ? (
         <Link
-          to={feedHref(topicId, null)}
+          to={feedHref(topicId, null, basePath)}
           aria-label={`取消标签筛选：${tag.name}`}
           className="inline-flex min-h-8 items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-[12.5px] font-medium text-accent"
         >
@@ -312,12 +341,14 @@ export function FeedFilterSheet({
   topics,
   topicId,
   tagId,
+  basePath = "/",
 }: {
   open: boolean;
   onClose: () => void;
   topics: FeedTopic[];
   topicId: number | null;
   tagId: number | null;
+  basePath?: string;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -349,11 +380,11 @@ export function FeedFilterSheet({
         <section className="px-4 pt-3">
           <h3 className="pb-1 text-[12px] font-medium text-ink-4">主题</h3>
           <ul className="divide-y divide-line-soft">
-            <SheetChoice to={feedHref(null, null)} active={topicId === null && tagId === null} onClose={onClose}>
+            <SheetChoice to={feedHref(null, null, basePath)} active={topicId === null && tagId === null} onClose={onClose}>
               全部
             </SheetChoice>
             {topics.map((topic) => (
-              <SheetChoice key={topic.id} to={feedHref(topic.id, null)} active={topicId === topic.id} onClose={onClose}>
+              <SheetChoice key={topic.id} to={feedHref(topic.id, null, basePath)} active={topicId === topic.id} onClose={onClose}>
                 {topic.name}
               </SheetChoice>
             ))}
@@ -363,12 +394,12 @@ export function FeedFilterSheet({
         <section className="px-4 pt-4">
           <h3 className="pb-1 text-[12px] font-medium text-ink-4">标签</h3>
           <ul className="divide-y divide-line-soft">
-            <SheetChoice to={feedHref(topicId, null)} active={tagId === null} onClose={onClose}>
+            <SheetChoice to={feedHref(topicId, null, basePath)} active={tagId === null} onClose={onClose}>
               全部标签
             </SheetChoice>
             {tagGroups(topics, topicId).flatMap((topic) =>
               topic.tags.map((tag) => (
-                <SheetChoice key={tag.id} to={feedHref(topic.id, tag.id)} active={tagId === tag.id} onClose={onClose}>
+                <SheetChoice key={tag.id} to={feedHref(topic.id, tag.id, basePath)} active={tagId === tag.id} onClose={onClose}>
                   {topicId === null ? `${topic.name} · ${tag.name}` : tag.name}
                 </SheetChoice>
               )),

@@ -64,6 +64,14 @@ export function IconList(props: Props) {
   );
 }
 
+export function IconStar(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M12 3.6l2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8z" />
+    </Svg>
+  );
+}
+
 export function IconArchive(props: Props) {
   return (
     <Svg {...props}>

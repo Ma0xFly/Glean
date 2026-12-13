@@ -36,10 +36,14 @@ export interface ModelJudgment {
 export interface ModelVerdict {
   screening: ModelScreening | null;
   judgment: ModelJudgment | null;
-  /** 本 ticket 只看初筛：广告概率达到阈值，或没有选任何主题。 */
+  /** 初筛三项和打分都过当前达标线；没有完整判断时为 false。 */
+  thresholdPassed: boolean;
+  /** 广告概率达到阈值、没有主题，或打分低于当前达标线；没有初筛时为 false。 */
   modelRejected: boolean;
   /** 仅 modelRejected 时有值；有 items.rejection_reason 时读取层优先用那一侧的中文原因。 */
   rejectionDetail: string | null;
+  /** 排序分；没有打分时为 0。与排序权重、半衰期和当前时间一起计算。 */
+  score: number;
 }
 
 interface ScreeningJoinRow {
@@ -98,14 +102,73 @@ function probabilityText(value: number): string {
   return String(Math.round(value * 100) / 100);
 }
 
-function screeningRejectionDetail(screening: ModelScreening, settings: ModelSettings): string | null {
+function screeningRejectionDetail(
+  screening: ModelScreening,
+  judgment: ModelJudgment | null,
+  settings: ModelSettings,
+): string | null {
   if (screening.isAd >= settings.isAdMax) return `广告概率 ${probabilityText(screening.isAd)}`;
   if (screening.topicId === null) return "不属于任何主题";
-  return null;
+  if (!judgment) return null;
+  const failures: string[] = [];
+  if (judgment.interestFit < settings.fitMin) {
+    failures.push(`贴合兴趣 ${judgment.interestFit} < ${settings.fitMin}`);
+  }
+  if (judgment.actionability < settings.actionableMin) {
+    failures.push(`可照做 ${judgment.actionability} < ${settings.actionableMin}`);
+  }
+  return failures.length ? failures.join(" 或 ") : null;
+}
+
+function isThresholdPassed(
+  screening: ModelScreening | null,
+  judgment: ModelJudgment | null,
+  settings: ModelSettings,
+): boolean {
+  return (
+    screening !== null &&
+    screening.isAd < settings.isAdMax &&
+    screening.topicId !== null &&
+    judgment !== null &&
+    judgment.interestFit >= settings.fitMin &&
+    judgment.actionability >= settings.actionableMin
+  );
+}
+
+/** 发布天数的分母；单独提出来，评测脚本和测试都能用同一个定义。 */
+const DAY_MS = 86_400_000;
+
+/**
+ * 排序分 = 打分权重 × (贴合兴趣 + 可照做) / 6 + 新鲜度权重 × exp(−发布天数 / 半衰期)。
+ * 发布时间为空或坏值时按入库时间；没有打分按 0，避免未判断条目和低分条目意外同分。
+ * nowMs 可由评测脚本注入，测试因此能断言精确值而不用等真实时钟。
+ */
+export function computeItemScore(
+  judgment: Pick<ModelJudgment, "interestFit" | "actionability"> | null,
+  publishedAt: string | null,
+  firstSeenAt: string,
+  settings: Pick<ModelSettings, "scoreWeight" | "freshnessWeight" | "freshnessHalfLifeDays">,
+  nowMs: number = Date.now(),
+): number {
+  if (!judgment) return 0;
+  const published = publishedAt ? Date.parse(publishedAt) : Number.NaN;
+  const baseline = Number.isFinite(published) ? published : Date.parse(firstSeenAt);
+  const days = Number.isFinite(baseline) ? (nowMs - baseline) / DAY_MS : 0;
+  return (
+    settings.scoreWeight * ((judgment.interestFit + judgment.actionability) / 6) +
+    settings.freshnessWeight * Math.exp(-days / settings.freshnessHalfLifeDays)
+  );
 }
 
 function emptyVerdict(): ModelVerdict {
-  return { screening: null, judgment: null, modelRejected: false, rejectionDetail: null };
+  return {
+    screening: null,
+    judgment: null,
+    thresholdPassed: false,
+    modelRejected: false,
+    rejectionDetail: null,
+    score: 0,
+  };
 }
 
 function placeholders(count: number): string {
@@ -125,6 +188,11 @@ export function readModelVerdicts(
   const ids = [...new Set(itemIds)];
   const inClause = placeholders(ids.length);
   const settings = readModelSettings(db);
+  const itemRows = db
+    .prepare(`SELECT id, published_at, first_seen_at FROM items WHERE id IN (${inClause})`)
+    .all(...ids) as unknown as { id: number; published_at: string | null; first_seen_at: string }[];
+  const itemTimes = new Map(itemRows.map((row) => [row.id, row]));
+  const nowMs = Date.now();
 
   const screeningRows = db
     .prepare(
@@ -203,12 +271,21 @@ export function readModelVerdicts(
           judgedAt: judgmentRow.judged_at,
         }
       : null;
-    const rejectionDetail = screeningRejectionDetail(screening, settings);
+    const rejectionDetail = screeningRejectionDetail(screening, judgment, settings);
+    const itemTime = itemTimes.get(itemId);
     result.set(itemId, {
       screening,
       judgment,
+      thresholdPassed: isThresholdPassed(screening, judgment, settings),
       modelRejected: rejectionDetail !== null,
       rejectionDetail,
+      score: computeItemScore(
+        judgment,
+        itemTime?.published_at ?? null,
+        itemTime?.first_seen_at ?? "",
+        settings,
+        nowMs,
+      ),
     });
   }
   return result;

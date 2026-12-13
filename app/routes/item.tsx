@@ -67,6 +67,107 @@ function LongText({ text, label }: { text: string | null; label: string }) {
   );
 }
 
+ function probabilityText(value: number): string {
+  return String(Math.round(value * 100) / 100);
+}
+
+/**
+ * 详情页的模型判断区块：初筛三项、打分、当前达标线和排序分。
+ * 用当前设置解释库里的判断，所以改完达标线再打开本页就能看到新的通过状态。
+ */
+function ModelSection({ item }: { item: FeedItemDetail }) {
+  const { screening, judgment, threshold } = item;
+  const topicKey = screening?.topicId == null ? "none" : `topic:${screening.topicId}`;
+  const topicProbability = screening ? screening.topicProbabilities[topicKey] : undefined;
+
+  return (
+    <Section title="模型判断">
+      {!screening ? (
+        <p className="text-ink-4">模型判断还没完成。</p>
+      ) : (
+        <dl className="space-y-2.5">
+          <div>
+            <dt className="text-[12px] text-ink-4">是否广告</dt>
+            <dd className="mt-0.5 text-ink-2">
+              概率 {probabilityText(screening.isAd)}
+              <span className="ml-2 text-[12px] text-ink-4">
+                （{screening.isAd < threshold.isAdMax ? "低于阈值，通过" : "达到阈值，落选"}）
+              </span>
+            </dd>
+          </div>
+          <div>
+            <dt className="text-[12px] text-ink-4">是否含可操作步骤</dt>
+            <dd className="mt-0.5 text-ink-2">概率 {probabilityText(screening.hasActionableSteps)}</dd>
+          </div>
+          <div>
+            <dt className="text-[12px] text-ink-4">所属主题</dt>
+            <dd className="mt-0.5 text-ink-2">
+              {screening.topicId === null ? "都不属于" : screening.topicName ?? `主题 ${screening.topicId}`}
+              {topicProbability !== undefined ? (
+                <span className="ml-2 text-[12px] text-ink-4">
+                  （概率 {probabilityText(topicProbability)}，置信度 {probabilityText(screening.topicConfidence)}）
+                </span>
+              ) : null}
+            </dd>
+          </div>
+          <div className="text-[12px] leading-relaxed text-ink-4">
+            初筛提示词 v{screening.promptVersion} · 画像版本 {screening.interestProfilesVersion} · 模型{" "}
+            {screening.model} · {formatBeijingTime(screening.judgedAt) ?? screening.judgedAt}
+          </div>
+        </dl>
+      )}
+
+      {judgment ? (
+        <div className="mt-5 border-t border-line-soft pt-4">
+          <dl className="space-y-2.5">
+            <div className="flex flex-wrap gap-x-6 gap-y-1">
+              <div>
+                <dt className="text-[12px] text-ink-4">贴合兴趣</dt>
+                <dd className="num mt-0.5 text-[15px] font-semibold text-ink">{judgment.interestFit} / 3</dd>
+              </div>
+              <div>
+                <dt className="text-[12px] text-ink-4">可照做</dt>
+                <dd className="num mt-0.5 text-[15px] font-semibold text-ink">{judgment.actionability} / 3</dd>
+              </div>
+            </div>
+            <div>
+              <dt className="text-[12px] text-ink-4">理由</dt>
+              <dd className="mt-0.5 whitespace-pre-wrap text-ink-2">{judgment.reason}</dd>
+            </div>
+            <div>
+              <dt className="text-[12px] text-ink-4">要点</dt>
+              <dd className="mt-0.5 whitespace-pre-wrap text-ink-2">
+                {judgment.highlights || <span className="text-ink-4">没有要点</span>}
+              </dd>
+            </div>
+            <div className="text-[12px] leading-relaxed text-ink-4">
+              打分提示词 v{judgment.promptVersion} · 画像版本 {judgment.interestProfileVersion} · 模型{" "}
+              {judgment.model} · {formatBeijingTime(judgment.judgedAt) ?? judgment.judgedAt}
+            </div>
+          </dl>
+        </div>
+      ) : screening ? (
+        <p className="mt-4 text-[12.5px] text-ink-4">
+          {item.modelRejected ? "初筛没有通过，因此没有打分。" : "打分还没完成。"}
+        </p>
+      ) : null}
+
+      <div className="mt-5 rounded-tile bg-bg-sunk/60 px-3 py-2.5 text-[12.5px] leading-relaxed text-ink-3 ring-1 ring-line-soft">
+        <p>
+          当前达标线：广告概率 &lt; <span className="num">{threshold.isAdMax}</span>、贴合兴趣 ≥{" "}
+          <span className="num">{threshold.fitMin}</span>、可照做 ≥ <span className="num">{threshold.actionableMin}</span>
+          。本条
+          <span className={`ml-1 font-medium ${threshold.passed ? "text-ok" : "text-hot"}`}>
+            {threshold.passed ? "已达标" : "未达标"}
+          </span>
+          ，排序分 <span className="num">{item.score.toFixed(4)}</span>。
+        </p>
+        {item.rejectionDetail ? <p className="mt-1 text-hot">落选原因：{item.rejectionDetail}</p> : null}
+      </div>
+    </Section>
+  );
+}
+
 function FeedbackPanel({ item }: { item: FeedItemDetail }) {
   const feedback = item.feedback;
   return (
@@ -232,6 +333,8 @@ export default function Item() {
         </section>
 
         <FeedbackPanel item={item} />
+
+        <ModelSection item={item} />
 
         <Section title="全文">
           <LongText text={item.content} label="全文" />
