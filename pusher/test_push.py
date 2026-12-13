@@ -1,0 +1,566 @@
+"""pusher/push.py 的外部行为测试。
+
+只从进程边界观察：假的 agent-reach 可执行文件 + 本机 http.server 假入库接口。
+不访问真实的 B站、X 或运行中的 Glean 服务端。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+PUSH_PY = Path(__file__).resolve().parent / "push.py"
+TOKEN = "test-token"
+
+
+def make_config(keywords, **overrides):
+    config = {
+        "keywords": keywords,
+        "engagementLimits": [],
+        "tagsWithoutLimits": [],
+        "wechatSubscriptions": [],
+        "xSearchIntervalSeconds": 30,
+        "xKeywordLimit": 6,
+    }
+    config.update(overrides)
+    return config
+
+
+def bili_keyword(keyword_id, tag_id=1, term="herdr", order="favorite", window_days=30, fetch_limit=20):
+    return {
+        "keywordId": keyword_id,
+        "topicId": 1,
+        "topic": "AI 使用",
+        "tagId": tag_id,
+        "tag": "herdr",
+        "source": "bilibili",
+        "searchTerm": term,
+        "order": order,
+        "windowDays": window_days,
+        "fetchLimit": fetch_limit,
+    }
+
+
+def bili_entry(index, **raw_overrides):
+    raw = {
+        "bvid": f"BV{index}",
+        "play": 10,
+        "review": 2,
+        "favorites": 3,
+        "like": 1,
+        "danmaku": 99,
+    }
+    raw.update(raw_overrides)
+    return {
+        "title": f"视频 {index}",
+        "url": f"https://www.bilibili.com/video/BV{index}",
+        "author": "UP",
+        "published_at": "2026-12-01T00:00:00Z",
+        "text": "简介",
+        "raw": raw,
+    }
+
+
+def reach_ok(items):
+    return {"ok": True, "items": items}
+
+
+def reach_error(code, message="出错了"):
+    return {"ok": False, "error": {"code": code, "message": message}}
+
+
+def default_ingest_response(payload):
+    items = payload.get("items", []) if isinstance(payload, dict) else []
+    count = len(items)
+    return {
+        "ok": True,
+        "source": payload.get("source") if isinstance(payload, dict) else None,
+        "received": count,
+        "inserted": count,
+        "updated": 0,
+        "unchanged": 0,
+        "invalid": 0,
+        "runId": 1,
+        "results": [],
+    }
+
+
+class FakeIngestServer:
+    def __init__(self, configs, token=TOKEN):
+        # 深拷贝：重取配置时服务端返回的是快照，不应被客户端测试代码改到。
+        self.configs = [json.loads(json.dumps(config)) for config in configs]
+        self.token = token
+        self.config_calls = 0
+        self.config_requests = []
+        self.ingest_requests = []
+        self.failure_requests = []
+        self.events = []
+        self.ingest_responder = None
+        self.url = ""
+        self._httpd = None
+        self._thread = None
+
+    def start(self):
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, status, payload):
+                body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _authorized(self):
+                return self.headers.get("Authorization") == f"Bearer {owner.token}"
+
+            def _read_body(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    return json.loads(raw or b"null")
+                except json.JSONDecodeError:
+                    return None
+
+            def do_GET(self):
+                if self.path != "/api/ingest/config":
+                    self._send(404, {"error": "not_found"})
+                    return
+                owner.config_requests.append(self.headers.get("Authorization"))
+                owner.events.append(("config", self.headers.get("Authorization")))
+                if not self._authorized():
+                    self._send(401, {"error": "unauthorized"})
+                    return
+                index = min(owner.config_calls, len(owner.configs) - 1)
+                owner.config_calls += 1
+                self._send(200, owner.configs[index])
+
+            def do_POST(self):
+                payload = self._read_body()
+                if self.path not in ("/api/ingest", "/api/ingest/failure"):
+                    self._send(404, {"error": "not_found"})
+                    return
+                if not self._authorized():
+                    self._send(401, {"error": "unauthorized"})
+                    return
+                if self.path == "/api/ingest":
+                    owner.ingest_requests.append(payload)
+                    owner.events.append(("ingest", payload))
+                    if owner.ingest_responder is not None:
+                        status, response = owner.ingest_responder(len(owner.ingest_requests) - 1, payload)
+                    else:
+                        status, response = 200, default_ingest_response(payload)
+                    self._send(status, response)
+                    return
+                owner.failure_requests.append(payload)
+                owner.events.append(("failure", payload))
+                self._send(200, {"ok": True, "id": 1})
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self._httpd.server_address[1]}"
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        if self._httpd is None:
+            return
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._thread.join(timeout=5)
+
+
+FAKE_REACH_SOURCE = """#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+with open(here / "calls.jsonl", "a", encoding="utf-8") as log:
+    log.write(json.dumps(sys.argv[1:], ensure_ascii=False) + "\\n")
+responses = json.loads((here / "responses.json").read_text(encoding="utf-8"))
+term = sys.argv[3] if len(sys.argv) > 3 else ""
+envelope = responses.get(term)
+if envelope is None:
+    envelope = {"ok": False, "error": {"code": "FAKE_MISSING", "message": f"no replay for {term}"}}
+print(json.dumps(envelope, ensure_ascii=False))
+sys.exit(0 if envelope.get("ok") else 1)
+"""
+
+
+class FakeAgentReach:
+    def __init__(self, directory, responses):
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        (self.directory / "responses.json").write_text(
+            json.dumps(responses, ensure_ascii=False), encoding="utf-8"
+        )
+        self.calls_path = self.directory / "calls.jsonl"
+        self.bin = self.directory / "agent-reach"
+        self.bin.write_text(FAKE_REACH_SOURCE, encoding="utf-8")
+        self.bin.chmod(0o755)
+
+    def calls(self):
+        if not self.calls_path.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.calls_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+
+class PusherTest(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmpdir.name)
+        self.server = None
+
+    def tearDown(self):
+        if self.server is not None:
+            self.server.stop()
+        self._tmpdir.cleanup()
+
+    def start_server(self, configs, token=TOKEN):
+        self.server = FakeIngestServer(configs, token=token).start()
+        return self.server
+
+    def make_reach(self, responses):
+        return FakeAgentReach(self.tmp / "reach", responses)
+
+    def run_pusher(self, script=PUSH_PY, token=TOKEN, url=None, bin_path=None):
+        env = os.environ.copy()
+        for key in ("GLEAN_URL", "INGEST_TOKEN", "AGENT_REACH_BIN", "NO_PROXY", "no_proxy"):
+            env.pop(key, None)
+        if token is not None:
+            env["INGEST_TOKEN"] = token
+        if url is not None:
+            env["GLEAN_URL"] = url
+        if bin_path is not None:
+            env["AGENT_REACH_BIN"] = str(bin_path)
+        # 避免开发机的 HTTP 代理把发往假服务的请求带走。
+        env["NO_PROXY"] = "127.0.0.1,localhost"
+        env["no_proxy"] = "127.0.0.1,localhost"
+        return subprocess.run(
+            [sys.executable, str(script)],
+            env=env,
+            cwd=str(self.tmp),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+        )
+
+    def assert_one_summary_line(self, completed):
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        lines = [line for line in completed.stdout.strip().splitlines() if line.strip()]
+        self.assertEqual(len(lines), 1, completed.stdout)
+        return lines[0]
+
+    def test_order_mapping_arguments_defaults_and_empty_success(self):
+        keywords = [
+            bili_keyword(1, tag_id=1, term="favorite-term", order="favorite", window_days=30, fetch_limit=20),
+            bili_keyword(2, tag_id=2, term="comment-term", order="comment", window_days=7, fetch_limit=5),
+            bili_keyword(3, tag_id=3, term="like-term", order="like"),
+            bili_keyword(4, tag_id=4, term="latest-term", order="latest"),
+            bili_keyword(5, tag_id=5, term="totalrank-term", order="totalrank"),
+            {
+                "keywordId": 6,
+                "topicId": 1,
+                "topic": "AI 使用",
+                "tagId": 6,
+                "tag": "herdr",
+                "source": "bilibili",
+                "searchTerm": "default-term",
+            },
+        ]
+        self.start_server([make_config(keywords)])
+        reach = self.make_reach({kw["searchTerm"]: reach_ok([]) for kw in keywords})
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 成功", summary)
+        self.assertIn("采集 0 条", summary)
+        self.assertEqual(self.server.config_requests, [f"Bearer {TOKEN}"])
+        self.assertEqual(self.server.failure_requests, [])
+        # 成功但没条目：仍然推一个空批，留下 0 条的成功运行记录。
+        self.assertEqual(self.server.ingest_requests, [{"source": "bilibili", "items": []}])
+
+        calls = {call[2]: call for call in reach.calls()}
+        self.assertEqual(
+            calls["favorite-term"],
+            ["bilibili", "search", "favorite-term", "--limit", "20", "--order", "stow", "--days", "30"],
+        )
+        self.assertEqual(
+            calls["comment-term"],
+            ["bilibili", "search", "comment-term", "--limit", "5", "--order", "scores", "--days", "7"],
+        )
+        self.assertEqual(
+            calls["like-term"],
+            ["bilibili", "search", "like-term", "--limit", "20", "--order", "click", "--days", "30"],
+        )
+        self.assertEqual(
+            calls["latest-term"],
+            ["bilibili", "search", "latest-term", "--limit", "20", "--order", "pubdate", "--days", "30"],
+        )
+        self.assertEqual(
+            calls["totalrank-term"],
+            ["bilibili", "search", "totalrank-term", "--limit", "20", "--days", "30"],
+        )
+        self.assertEqual(
+            calls["default-term"],
+            ["bilibili", "search", "default-term", "--limit", "20", "--order", "stow", "--days", "30"],
+        )
+
+    def test_batches_at_most_500_and_maps_item_fields(self):
+        keyword = bili_keyword(42, tag_id=7, term="herdr", order="favorite", window_days=30, fetch_limit=500)
+        self.start_server([make_config([keyword])])
+
+        special = {
+            "title": "特殊视频",
+            "url": "https://www.bilibili.com/video/BVspecial",
+            "author": "UP主",
+            "published_at": "2026-12-02T03:04:05Z",
+            "text": "这是简介",
+            "raw": {
+                "bvid": "BVspecial",
+                "play": 100,
+                "review": 7,
+                "favorites": 9,
+                "like": 3,
+                "danmaku": 999,
+            },
+        }
+        partial = {
+            "title": "部分字段",
+            "url": "https://www.bilibili.com/video/BVpartial",
+            "author": None,
+            "published_at": None,
+            "text": None,
+            "raw": {"bvid": "BVpartial", "play": "100", "review": 8, "danmaku": 10},
+        }
+        entries = [special, partial] + [bili_entry(index) for index in range(2, 501)]
+        reach = self.make_reach({"herdr": reach_ok(entries)})
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("采集 501 条", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        self.assertEqual([len(request["items"]) for request in self.server.ingest_requests], [500, 1])
+        self.assertTrue(all(len(request["items"]) <= 500 for request in self.server.ingest_requests))
+
+        first = self.server.ingest_requests[0]["items"][0]
+        self.assertEqual(first["title"], "特殊视频")
+        self.assertEqual(first["url"], "https://www.bilibili.com/video/BVspecial")
+        self.assertEqual(first["author"], "UP主")
+        self.assertEqual(first["publishedAt"], "2026-12-02T03:04:05Z")
+        self.assertEqual(first["summary"], "这是简介")
+        self.assertEqual(first["externalId"], "BVspecial")
+        self.assertEqual(first["tagIds"], [7])
+        self.assertEqual(first["keywordId"], 42)
+        self.assertEqual(first["searchTerm"], "herdr")
+        self.assertEqual(first["collectionMethod"], "keyword")
+        self.assertEqual(
+            first["collectionConditions"],
+            {"order": "favorite", "windowDays": 30, "fetchLimit": 500},
+        )
+        # review 才是评论数；danmaku 再大也不能混进来，缺失字段不能补 0。
+        self.assertEqual(first["engagement"], {"play": 100, "comment": 7, "favorite": 9, "like": 3})
+        self.assertNotIn("danmaku", first["engagement"])
+
+        partial_item = self.server.ingest_requests[0]["items"][1]
+        self.assertEqual(partial_item["engagement"], {"comment": 8})
+        self.assertIsNone(partial_item["author"])
+        self.assertIsNone(partial_item["publishedAt"])
+        self.assertIsNone(partial_item["summary"])
+
+    def test_keyword_errors_are_isolated_then_source_failure_reported(self):
+        keywords = [
+            bili_keyword(1, tag_id=1, term="bogus-term", order="bogus"),
+            bili_keyword(2, tag_id=2, term="good"),
+            bili_keyword(3, tag_id=3, term="missing"),
+        ]
+        self.start_server([make_config(keywords)])
+        reach = self.make_reach(
+            {
+                "good": reach_ok([bili_entry(1), bili_entry(2)]),
+                "missing": reach_error("NOT_FOUND", "没有找到结果"),
+            }
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 失败", summary)
+        self.assertIn("失败 1", summary)
+        self.assertIn("字幕 0", summary)
+        self.assertIn("未知排序", completed.stderr)
+        self.assertIn("NOT_FOUND", completed.stderr)
+
+        # 未知排序的关键词根本没调用 Agent-Reach，其他关键词照常跑。
+        self.assertEqual([call[2] for call in reach.calls()], ["good", "missing"])
+        self.assertEqual(len(self.server.ingest_requests), 1)
+        pushed = self.server.ingest_requests[0]["items"]
+        self.assertEqual([item["tagIds"] for item in pushed], [[2], [2]])
+
+        events = [name for name, _ in self.server.events if name != "config"]
+        self.assertEqual(events, ["ingest", "failure"])
+        failure = self.server.failure_requests[0]
+        self.assertEqual(failure["source"], "bilibili")
+        self.assertIn("NOT_FOUND", failure["error"])
+        self.assertIn("未知排序", failure["error"])
+        self.assertIn("已入库 2 条", failure["error"])
+        self.assertTrue(failure["startedAt"].endswith("Z"))
+
+    def test_unknown_tag_ids_refetches_config_and_retries_once(self):
+        old_config = make_config([bili_keyword(7, tag_id=1, term="herdr")])
+        new_config = make_config([bili_keyword(7, tag_id=2, term="herdr")])
+        self.start_server([old_config, new_config])
+
+        def responder(index, payload):
+            if index == 0:
+                return 400, {"error": "unknown_tag_ids", "tagIds": [1]}
+            return 200, default_ingest_response(payload)
+
+        self.server.ingest_responder = responder
+        reach = self.make_reach({"herdr": reach_ok([bili_entry(1)])})
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 成功", summary)
+        self.assertEqual(self.server.config_calls, 2)
+        self.assertEqual(len(self.server.ingest_requests), 2)
+        self.assertEqual(self.server.ingest_requests[0]["items"][0]["tagIds"], [1])
+        self.assertEqual(self.server.ingest_requests[1]["items"][0]["tagIds"], [2])
+        self.assertEqual(self.server.failure_requests, [])
+        self.assertIn("重新取配置", completed.stderr)
+
+    def test_unknown_keyword_id_retries_only_once_then_reports_failure(self):
+        self.start_server([make_config([bili_keyword(7, tag_id=1, term="herdr")])])
+
+        def responder(index, payload):
+            return 400, {"error": "unknown_keyword_id", "keywordId": 7, "keywordIds": [7]}
+
+        self.server.ingest_responder = responder
+        reach = self.make_reach({"herdr": reach_ok([bili_entry(1)])})
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("B站 失败", summary)
+        self.assertEqual(self.server.config_calls, 2)
+        self.assertEqual(len(self.server.ingest_requests), 2)
+        self.assertEqual(len(self.server.failure_requests), 1)
+        failure = self.server.failure_requests[0]
+        self.assertIn("unknown_keyword_id", failure["error"])
+        self.assertIn("已入库 0 条", failure["error"])
+        self.assertIn("unknown_keyword_id", completed.stderr)
+
+    def test_config_fetch_failure_exits_1_without_collection(self):
+        self.start_server([make_config([])], token="server-token")
+        reach = self.make_reach({})
+
+        completed = self.run_pusher(token="client-token", url=self.server.url, bin_path=reach.bin)
+
+        self.assertEqual(completed.returncode, 1)
+        self.assertEqual(completed.stdout.strip(), "")
+        self.assertIn("取配置失败", completed.stderr)
+        self.assertIn("401", completed.stderr)
+        self.assertEqual(reach.calls(), [])
+        self.assertEqual(self.server.ingest_requests, [])
+        self.assertEqual(self.server.failure_requests, [])
+        self.assertEqual(self.server.config_requests, ["Bearer client-token"])
+
+    def test_settings_precedence_env_then_dotenv_then_sources_json(self):
+        self.start_server([make_config([bili_keyword(1, term="herdr")])])
+        reach = self.make_reach({"herdr": reach_ok([])})
+
+        repo = self.tmp / "repo"
+        (repo / "pusher").mkdir(parents=True)
+        script = repo / "pusher" / "push.py"
+        shutil.copy2(PUSH_PY, script)
+        env_file = repo / ".env"
+        sources_file = repo / "pusher" / "sources.json"
+
+        env_file.write_text(
+            "INGEST_TOKEN=\"dotenv-token\"  # 行尾注释应被忽略\n"
+            f"GLEAN_URL={self.server.url}\n"
+            f"AGENT_REACH_BIN={reach.bin}\n",
+            encoding="utf-8",
+        )
+        # sources.json 里的地址和执行文件是坏的：如果 .env 没赢，这一轮会取配置失败。
+        sources_file.write_text(
+            json.dumps(
+                {
+                    "gleanUrl": "http://127.0.0.1:1",
+                    "ingestToken": "json-token",
+                    "agentReachBin": "/nonexistent/agent-reach",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # 1) 环境变量令牌优先于 .env 和 sources.json；地址和执行文件来自 .env。
+        self.server.token = "env-token"
+        completed = self.run_pusher(script=script, token="env-token")
+        self.assert_one_summary_line(completed)
+        self.assertEqual(self.server.config_requests[-1], "Bearer env-token")
+
+        # 2) 没有环境变量时 .env 优先于 sources.json（令牌、地址和执行文件都来自 .env）。
+        self.server.token = "dotenv-token"
+        completed = self.run_pusher(script=script, token=None)
+        self.assert_one_summary_line(completed)
+        self.assertEqual(self.server.config_requests[-1], "Bearer dotenv-token")
+
+        # 3) 没有 .env 时读取 sources.json 的同义键。
+        env_file.unlink()
+        sources_file.write_text(
+            json.dumps(
+                {
+                    "gleanUrl": self.server.url,
+                    "ingestToken": "json-token",
+                    "agentReachBin": str(reach.bin),
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.server.token = "json-token"
+        completed = self.run_pusher(script=script, token=None)
+        self.assert_one_summary_line(completed)
+        self.assertEqual(self.server.config_requests[-1], "Bearer json-token")
+        self.assertEqual(self.server.failure_requests, [])
+
+    def test_missing_token_exits_1_before_contacting_server(self):
+        self.start_server([make_config([])])
+        reach = self.make_reach({})
+        repo = self.tmp / "empty-repo"
+        (repo / "pusher").mkdir(parents=True)
+        script = repo / "pusher" / "push.py"
+        shutil.copy2(PUSH_PY, script)
+
+        completed = self.run_pusher(script=script, token=None, url=self.server.url, bin_path=reach.bin)
+
+        self.assertEqual(completed.returncode, 1)
+        self.assertEqual(completed.stdout.strip(), "")
+        self.assertIn("缺少 INGEST_TOKEN", completed.stderr)
+        self.assertEqual(self.server.config_requests, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

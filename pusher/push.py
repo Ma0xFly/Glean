@@ -1,0 +1,625 @@
+#!/usr/bin/env python3
+"""Glean 采集脚本：取配置、按信源采集、分批入库、上报结果。
+
+#10 只实现 B站搜索。#11 字幕和 #12 X 复用这里的信源注册表和推送流程扩展。
+只用标准库，方便直接在本机用 python3 运行。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent
+ENV_FILE = REPO_ROOT / ".env"
+SOURCES_FILE = SCRIPT_DIR / "sources.json"
+
+DEFAULT_GLEAN_URL = "http://127.0.0.1:8791"
+DEFAULT_AGENT_REACH_BIN = "agent-reach"
+DEFAULT_WINDOW_DAYS = 30
+DEFAULT_FETCH_LIMIT = 20
+INGEST_MAX_ITEMS = 500
+
+CONFIG_TIMEOUT_SECONDS = 30
+INGEST_TIMEOUT_SECONDS = 120
+AGENT_REACH_TIMEOUT_SECONDS = 180
+
+# 服务端配置里的排序是产品词，Agent-Reach 收的是 B站 接口词。
+# totalrank 对应「不传 --order」；未知值必须报错，不能悄悄回退（spec 的要求）。
+BILIBILI_ORDERS = {
+    "favorite": "stow",
+    "comment": "scores",
+    "like": "click",
+    "latest": "pubdate",
+    "totalrank": None,
+}
+DEFAULT_BILIBILI_ORDER = "favorite"
+
+SOURCE_NAMES = {"bilibili": "B站", "x": "X"}
+
+
+class SettingsError(Exception):
+    """本地配置（.env / sources.json）不可用，属于整轮无法开始的错误。"""
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, payload: object, url: str):
+        self.status = status
+        self.payload = payload
+        self.url = url
+        detail = payload.get("error") if isinstance(payload, dict) else payload
+        detail_text = str(detail) if detail not in (None, "") else "请求被拒绝"
+        super().__init__(f"HTTP {status} {url}：{detail_text}")
+
+
+@dataclass(frozen=True)
+class Settings:
+    glean_url: str
+    ingest_token: str
+    agent_reach_bin: str
+
+
+@dataclass
+class SourceStats:
+    source: str
+    collected: int = 0
+    inserted: int = 0
+    updated: int = 0
+    unchanged: int = 0
+    invalid: int = 0
+    transcripts: int = 0
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def stored(self) -> int:
+        return self.inserted + self.updated + self.unchanged
+
+
+def log_error(message: str) -> None:
+    """逐条错误只进 stderr，stdout 留给最后那一行汇总。"""
+    print(f"错误：{message}", file=sys.stderr)
+
+
+def log_warning(message: str) -> None:
+    print(f"提示：{message}", file=sys.stderr)
+
+
+def _preview(value: object, limit: int = 300) -> str:
+    if isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = json.dumps(value, ensure_ascii=False)
+        except (TypeError, ValueError):
+            text = repr(value)
+    return " ".join(text.split())[:limit]
+
+
+def _decode_json(raw: bytes) -> object:
+    text = raw.decode("utf-8", errors="replace").strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
+def _strip_env_comment(value: str) -> str:
+    """去掉引号外的行尾注释；令牌里合法的 # 不能被截掉。"""
+    quote: str | None = None
+    escaped = False
+    for index, char in enumerate(value):
+        if escaped:
+            escaped = False
+            continue
+        if quote:
+            if quote == '"' and char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in "'\"":
+            quote = char
+        elif char == "#" and (index == 0 or value[index - 1].isspace()):
+            return value[:index].rstrip()
+    return value
+
+
+def parse_env_file(path: Path) -> dict[str, str]:
+    """解析仓库根 .env：支持 export、引号和行尾注释，足够覆盖本项目的手写配置。"""
+    if not path.is_file():
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise SettingsError(f"读取 {path} 失败：{exc}") from exc
+
+    values: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = _strip_env_comment(value.strip())
+        if not key:
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            quote = value[0]
+            value = value[1:-1]
+            if quote == '"':
+                value = value.replace('\\"', '"').replace("\\\\", "\\")
+        values[key] = value
+    return values
+
+
+def load_sources_file(path: Path) -> dict[str, object]:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SettingsError(f"读取 {path} 失败：{exc}") from exc
+    if not isinstance(data, dict):
+        raise SettingsError(f"{path} 必须是 JSON 对象")
+    return data
+
+
+def load_settings() -> Settings:
+    """优先级：进程环境变量 > 仓库根 .env > pusher/sources.json > 默认值。"""
+    env_values = parse_env_file(ENV_FILE)
+    source_values = load_sources_file(SOURCES_FILE)
+
+    def pick(env_key: str, source_key: str, default: str) -> str:
+        for value in (os.environ.get(env_key), env_values.get(env_key), source_values.get(source_key)):
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return default
+
+    url = pick("GLEAN_URL", "gleanUrl", DEFAULT_GLEAN_URL).rstrip("/")
+    if not url:
+        raise SettingsError("GLEAN_URL 不能为空")
+    return Settings(
+        glean_url=url,
+        ingest_token=pick("INGEST_TOKEN", "ingestToken", ""),
+        agent_reach_bin=pick("AGENT_REACH_BIN", "agentReachBin", DEFAULT_AGENT_REACH_BIN),
+    )
+
+
+def request_json(
+    settings: Settings,
+    method: str,
+    path: str,
+    payload: object | None = None,
+    timeout: int = CONFIG_TIMEOUT_SECONDS,
+) -> object:
+    url = f"{settings.glean_url}{path}"
+    headers = {
+        "Authorization": f"Bearer {settings.ingest_token}",
+        "Accept": "application/json",
+    }
+    data = None
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json; charset=utf-8"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read()
+    except urllib.error.HTTPError as exc:
+        raise HttpError(exc.code, _decode_json(exc.read()), url) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", None) or exc
+        raise RuntimeError(f"请求 {url} 失败：{reason}") from None
+    return _decode_json(raw)
+
+
+def fetch_config(settings: Settings) -> dict:
+    """每轮开始时现取配置；刷新配置也走这里，保证不用重启脚本。"""
+    config = request_json(settings, "GET", "/api/ingest/config", timeout=CONFIG_TIMEOUT_SECONDS)
+    if not isinstance(config, dict) or not isinstance(config.get("keywords"), list):
+        raise RuntimeError("配置接口返回的不是带 keywords 数组的对象")
+    return config
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _require_positive_int(keyword: dict, field_name: str) -> int:
+    value = keyword.get(field_name)
+    if not _is_int(value) or value <= 0:
+        raise ValueError(f"{field_name} 必须是正整数")
+    return value
+
+
+def _positive_int_or(value: object, default: int, field_name: str) -> int:
+    if value is None:
+        return default
+    if not _is_int(value) or value <= 0:
+        raise ValueError(f"{field_name} 必须是正整数")
+    return value
+
+
+def run_agent_reach(bin_path: str, args: list[str]) -> dict:
+    try:
+        completed = subprocess.run(
+            [bin_path, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=AGENT_REACH_TIMEOUT_SECONDS,
+            stdin=subprocess.DEVNULL,
+        )
+    except FileNotFoundError:
+        raise RuntimeError(f"找不到 Agent-Reach：{bin_path}") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Agent-Reach 超过 {AGENT_REACH_TIMEOUT_SECONDS} 秒未返回") from None
+    except OSError as exc:
+        raise RuntimeError(f"运行 Agent-Reach 失败：{exc}") from None
+
+    try:
+        envelope = json.loads(completed.stdout)
+    except (json.JSONDecodeError, TypeError):
+        detail = _preview(completed.stdout or completed.stderr or "")
+        suffix = f"：{detail}" if detail else ""
+        raise RuntimeError(f"Agent-Reach 输出不是 JSON（退出码 {completed.returncode}）{suffix}") from None
+    if not isinstance(envelope, dict):
+        raise RuntimeError("Agent-Reach 输出不是 JSON 对象")
+    if envelope.get("ok") is not True:
+        error = envelope.get("error")
+        if isinstance(error, dict):
+            code = error.get("code") or "UNKNOWN"
+            message = error.get("message") or error.get("detail") or ""
+        elif error is not None:
+            code, message = "UNKNOWN", str(error)
+        else:
+            code, message = "UNKNOWN", _preview(completed.stderr)
+        raise RuntimeError(f"Agent-Reach 返回 {code}：{message or '未知错误'}")
+    return envelope
+
+
+def build_bilibili_item(
+    entry: object,
+    keyword_id: int,
+    tag_id: int,
+    search_term: str,
+    conditions: dict,
+) -> dict:
+    if not isinstance(entry, dict):
+        raise ValueError("条目不是 JSON 对象")
+    title = entry.get("title")
+    url = entry.get("url")
+    if not isinstance(title, str) or not title.strip():
+        raise ValueError("缺少 title")
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("缺少 url")
+
+    raw = entry.get("raw") if isinstance(entry.get("raw"), dict) else {}
+    # 只收真实存在的数字；缺字段不补 0，comments 用 review，绝不拿 danmaku 顶替。
+    engagement: dict[str, object] = {}
+    for target, source_field in (
+        ("play", "play"),
+        ("comment", "review"),
+        ("favorite", "favorites"),
+        ("like", "like"),
+    ):
+        value = raw.get(source_field)
+        if _is_number(value):
+            engagement[target] = value
+
+    author = entry.get("author") if isinstance(entry.get("author"), str) else None
+    published_at = entry.get("published_at") if isinstance(entry.get("published_at"), str) else None
+    summary = entry.get("text") if isinstance(entry.get("text"), str) else None
+    bvid = raw.get("bvid")
+    external_id = bvid if isinstance(bvid, (str, int)) and not isinstance(bvid, bool) else None
+
+    return {
+        "title": title,
+        "url": url,
+        "author": author,
+        "publishedAt": published_at,
+        "summary": summary,
+        "engagement": engagement,
+        "externalId": external_id,
+        "collectionMethod": "keyword",
+        "searchTerm": search_term,
+        "collectionConditions": conditions,
+        "tagIds": [tag_id],
+        "keywordId": keyword_id,
+    }
+
+
+def fetch_bilibili_keyword(keyword: dict, settings: Settings) -> tuple[list[dict], list[str]]:
+    keyword_id = _require_positive_int(keyword, "keywordId")
+    tag_id = _require_positive_int(keyword, "tagId")
+    search_term = keyword.get("searchTerm")
+    if not isinstance(search_term, str) or not search_term.strip():
+        raise ValueError("searchTerm 为空")
+
+    order = keyword.get("order") or DEFAULT_BILIBILI_ORDER
+    if order not in BILIBILI_ORDERS:
+        choices = "、".join(BILIBILI_ORDERS)
+        raise ValueError(f"未知排序 {order!r}（支持 {choices}）")
+    window_days = _positive_int_or(keyword.get("windowDays"), DEFAULT_WINDOW_DAYS, "windowDays")
+    fetch_limit = _positive_int_or(keyword.get("fetchLimit"), DEFAULT_FETCH_LIMIT, "fetchLimit")
+
+    args = ["bilibili", "search", search_term, "--limit", str(fetch_limit)]
+    agent_order = BILIBILI_ORDERS[order]
+    if agent_order is not None:
+        args.extend(["--order", agent_order])
+    args.extend(["--days", str(window_days)])
+
+    envelope = run_agent_reach(settings.agent_reach_bin, args)
+    entries = envelope.get("items")
+    if not isinstance(entries, list):
+        raise RuntimeError("Agent-Reach 成功响应缺少 items 数组")
+
+    conditions = {"order": order, "windowDays": window_days, "fetchLimit": fetch_limit}
+    items: list[dict] = []
+    problems: list[str] = []
+    for index, entry in enumerate(entries):
+        try:
+            items.append(build_bilibili_item(entry, keyword_id, tag_id, search_term, conditions))
+        except ValueError as exc:
+            problems.append(f"第 {index + 1} 条无效：{exc}")
+    return items, problems
+
+
+def collect_bilibili(keywords: list[dict], settings: Settings) -> tuple[list[dict], list[str]]:
+    items: list[dict] = []
+    errors: list[str] = []
+    for keyword in keywords:
+        label = f"#{keyword.get('keywordId')}「{keyword.get('searchTerm')}」"
+        try:
+            keyword_items, problems = fetch_bilibili_keyword(keyword, settings)
+        except Exception as exc:
+            message = f"关键词 {label}：{exc}"
+            log_error(message)
+            errors.append(message)
+            continue
+        items.extend(keyword_items)
+        for problem in problems:
+            message = f"关键词 {label}：{problem}"
+            log_error(message)
+            errors.append(message)
+    return items, errors
+
+
+# 信源采集器注册表：#12 增加 X 时在这里登记，推送、重试和失败上报都能复用。
+SOURCE_COLLECTORS = {"bilibili": collect_bilibili}
+
+
+def absorb_ingest_response(response: object, stats: SourceStats) -> None:
+    if not isinstance(response, dict) or response.get("ok") is not True:
+        raise RuntimeError(f"入库接口返回异常：{_preview(response)}")
+    for key in ("inserted", "updated", "unchanged", "invalid"):
+        value = response.get(key, 0)
+        if not _is_int(value) or value < 0:
+            raise RuntimeError(f"入库接口返回的 {key} 不合法：{value!r}")
+        setattr(stats, key, getattr(stats, key) + value)
+
+
+def _is_unknown_id_error(exc: HttpError) -> bool:
+    if exc.status != 400 or not isinstance(exc.payload, dict):
+        return False
+    return exc.payload.get("error") in {"unknown_tag_ids", "unknown_keyword_id"}
+
+
+def remap_tag_ids(items: list[dict], config: dict) -> None:
+    """配置刷新后按 keywordId 找回标签；关键词被删掉的条目保持原样，重试失败即上报。"""
+    tag_by_keyword: dict[int, int] = {}
+    for keyword in config.get("keywords", []):
+        if not isinstance(keyword, dict):
+            continue
+        keyword_id = keyword.get("keywordId")
+        tag_id = keyword.get("tagId")
+        if _is_int(keyword_id) and _is_int(tag_id):
+            tag_by_keyword[keyword_id] = tag_id
+    for item in items:
+        keyword_id = item.get("keywordId")
+        if keyword_id in tag_by_keyword:
+            item["tagIds"] = [tag_by_keyword[keyword_id]]
+
+
+def post_ingest(source: str, items: list[dict], settings: Settings) -> object:
+    return request_json(
+        settings,
+        "POST",
+        "/api/ingest",
+        {"source": source, "items": items},
+        timeout=INGEST_TIMEOUT_SECONDS,
+    )
+
+
+def push_source(
+    source: str,
+    items: list[dict],
+    stats: SourceStats,
+    config: dict,
+    settings: Settings,
+) -> None:
+    if not items:
+        # 成功但没有条目也要推空批，让服务端留下本轮 0 条的运行记录；
+        # 失败信源不推空批，避免成功记录盖住后面的失败上报。
+        if stats.errors:
+            return
+        response = post_ingest(source, [], settings)
+        absorb_ingest_response(response, stats)
+        return
+
+    refreshed = False
+    try:
+        for start in range(0, len(items), INGEST_MAX_ITEMS):
+            batch = items[start : start + INGEST_MAX_ITEMS]
+            try:
+                response = post_ingest(source, batch, settings)
+            except HttpError as exc:
+                if not _is_unknown_id_error(exc) or refreshed:
+                    raise
+                log_warning("服务端提示标签或关键词编号已变化，重新取配置后重试一次")
+                refreshed = True
+                new_config = fetch_config(settings)
+                remap_tag_ids(items, new_config)
+                response = post_ingest(source, batch, settings)
+            absorb_ingest_response(response, stats)
+    finally:
+        if stats.invalid:
+            message = f"服务端判为无效 {stats.invalid} 条"
+            log_error(message)
+            stats.errors.append(message)
+
+
+def report_source_failure(source: str, stats: SourceStats, settings: Settings) -> None:
+    if not stats.errors:
+        return
+    detail = "；".join(stats.errors)
+    payload = {
+        "source": source,
+        # startedAt 用上报时刻：服务端按时间排序时，失败记录会排在成功记录之后。
+        "startedAt": utc_now_iso(),
+        "error": f"{detail}（已入库 {stats.stored} 条）",
+    }
+    try:
+        response = request_json(
+            settings,
+            "POST",
+            "/api/ingest/failure",
+            payload,
+            timeout=CONFIG_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        log_error(f"上报 {source} 失败状态失败：{exc}")
+        return
+    if not isinstance(response, dict) or response.get("ok") is not True:
+        log_error(f"上报 {source} 失败状态返回异常：{_preview(response)}")
+
+
+def run_source(source: str, keywords: list[dict], config: dict, settings: Settings) -> SourceStats:
+    stats = SourceStats(source=source)
+    try:
+        items, errors = SOURCE_COLLECTORS[source](keywords, settings)
+    except Exception as exc:
+        message = f"采集异常：{exc}"
+        log_error(message)
+        items, errors = [], [message]
+    stats.collected = len(items)
+    stats.errors.extend(errors)
+
+    try:
+        push_source(source, items, stats, config, settings)
+    except Exception as exc:
+        message = f"推送失败：{exc}"
+        log_error(message)
+        stats.errors.append(message)
+
+    # #11 字幕扩展点：基础条目推送成功后，在这里取字幕并按 URL 再推一次；
+    # 字幕错误追加到 stats.errors，下面的失败上报会一并带走。
+
+    if stats.errors:
+        report_source_failure(source, stats, settings)
+    return stats
+
+
+def group_keywords(config: dict) -> list[tuple[str, list[dict]]]:
+    groups: dict[str, list[dict]] = {}
+    order: list[str] = []
+    for keyword in config.get("keywords", []):
+        if not isinstance(keyword, dict):
+            log_error("配置里有不是对象的关键词，已跳过")
+            continue
+        source = keyword.get("source")
+        if not isinstance(source, str) or not source:
+            log_error(f"关键词缺少信源，已跳过：{_preview(keyword)}")
+            continue
+        if source not in groups:
+            groups[source] = []
+            order.append(source)
+        groups[source].append(keyword)
+    return [(source, groups[source]) for source in order]
+
+
+def summary_line(all_stats: list[SourceStats]) -> str:
+    if not all_stats:
+        return "汇总：没有可运行的信源。"
+    parts: list[str] = []
+    for stats in all_stats:
+        name = SOURCE_NAMES.get(stats.source, stats.source)
+        if stats.errors:
+            parts.append(
+                f"{name} 失败（采集 {stats.collected} 条，已入库 {stats.stored} 条，"
+                f"字幕 {stats.transcripts}，错误 {len(stats.errors)} 个）"
+            )
+        else:
+            parts.append(
+                f"{name} 成功（采集 {stats.collected} 条，新增 {stats.inserted}，更新 {stats.updated}，"
+                f"未变 {stats.unchanged}，字幕 {stats.transcripts}）"
+            )
+    failed = sum(1 for stats in all_stats if stats.errors)
+    return (
+        "汇总："
+        + "；".join(parts)
+        + f"；共 {len(all_stats)} 个信源，成功 {len(all_stats) - failed}，失败 {failed}。"
+    )
+
+
+def main() -> int:
+    try:
+        settings = load_settings()
+    except SettingsError as exc:
+        print(f"读取本地配置失败：{exc}", file=sys.stderr)
+        return 1
+    if not settings.ingest_token:
+        print("缺少 INGEST_TOKEN：请设置环境变量、仓库根 .env 或 pusher/sources.json", file=sys.stderr)
+        return 1
+
+    try:
+        config = fetch_config(settings)
+    except Exception as exc:
+        print(f"从服务端取配置失败：{exc}", file=sys.stderr)
+        return 1
+
+    all_stats: list[SourceStats] = []
+    for source, keywords in group_keywords(config):
+        if source not in SOURCE_COLLECTORS:
+            log_warning(f"信源 {source} 尚未实现，跳过 {len(keywords)} 个关键词")
+            continue
+        try:
+            stats = run_source(source, keywords, config, settings)
+        except Exception as exc:
+            # 兜底：任何未预料的异常也只毁掉这个信源，不能拖垮整轮。
+            message = f"未预期错误：{exc}"
+            log_error(message)
+            stats = SourceStats(source=source, errors=[message])
+            report_source_failure(source, stats, settings)
+        all_stats.append(stats)
+
+    print(summary_line(all_stats))
+    # 单个信源失败不影响退出码；只有配置读取这类整轮错误才返回 1。
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
