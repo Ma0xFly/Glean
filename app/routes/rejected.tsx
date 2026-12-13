@@ -194,11 +194,20 @@ export default function Rejected() {
       ) : (
         <DayList
           items={items}
-          badge={(item) => (
-            <span className="inline-flex h-[22px] items-center rounded-full bg-hot-soft px-2 text-[11.5px] font-medium text-hot">
-              {rejectionReasonLabel(item.rejectionReason)}
-            </span>
-          )}
+          badge={(item) => {
+            const label = rejectionReasonLabel(item.rejectionReason);
+            // 模型的拒绝细节（广告概率、无主题、分数差多少）直接跟在原因后面；
+            // 屏蔽/超出范围/👎 的细节就是原因本身，不重复显示。
+            const text = item.rejectionDetail && item.rejectionDetail !== label ? `${label} · ${item.rejectionDetail}` : label;
+            return (
+              <span
+                title={text}
+                className="inline-flex h-[22px] max-w-[28em] items-center truncate rounded-full bg-hot-soft px-2 text-[11.5px] font-medium text-hot"
+              >
+                {text}
+              </span>
+            );
+          }}
           footer={(item) =>
             item.rejectionReason === "blocked" ? (
               <p className="mt-2 text-right text-[12px] text-ink-4">被屏蔽的条目要先在后台停用对应的屏蔽规则。</p>

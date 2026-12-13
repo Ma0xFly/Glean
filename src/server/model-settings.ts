@@ -1,5 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { Hono } from "hono";
 import { z } from "zod";
+import { badRequest, readJsonBody } from "./http.ts";
 
 /**
  * 模型判断的全部可调设置都存 settings 表，键名固定（#17 的后台直接复用）。
@@ -100,10 +102,30 @@ const patchSchema = z
 
 export type ModelSettingsPatch = z.infer<typeof patchSchema>;
 
+/** 设置错误带 HTTP 状态，后台页面 action 和 JSON 接口共用同一份文案。 */
+export class ModelSettingsError extends Error {
+  readonly status = 400;
+  readonly code = "invalid_request";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "ModelSettingsError";
+  }
+}
+
+/** 两项权重必须凑成 1；容差 0.001 允许浮点表单值（例如 0.7000001）。 */
+export const WEIGHT_SUM_TOLERANCE = 0.001;
+
 function parsePatch(patch: unknown): ModelSettingsPatch {
   const parsed = patchSchema.safeParse(patch);
-  if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? "模型设置不合法");
+  if (!parsed.success) throw new ModelSettingsError(parsed.error.issues[0]?.message ?? "模型设置不合法");
   return parsed.data;
+}
+
+function assertWeights(scoreWeight: number, freshnessWeight: number): void {
+  if (Math.abs(scoreWeight + freshnessWeight - 1) > WEIGHT_SUM_TOLERANCE) {
+    throw new ModelSettingsError("打分权重与新鲜度权重之和必须为 1");
+  }
 }
 
 /** 单键读取失败只影响该键：库里被手工改成坏值时仍能启动，不需要整库修复。 */
@@ -207,6 +229,8 @@ export function updateModelSettings(db: DatabaseSync, patch: unknown): ModelSett
     screeningPrompt === current.screeningPrompt ? current.screeningPromptVersion : current.screeningPromptVersion + 1;
   const scoringPromptVersion =
     scoringPrompt === current.scoringPrompt ? current.scoringPromptVersion : current.scoringPromptVersion + 1;
+  // 部分更新也要按合并后的结果校验，否则只改一个权重会把库里留下不合法的组合。
+  assertWeights(data.scoreWeight ?? current.scoreWeight, data.freshnessWeight ?? current.freshnessWeight);
 
   const upsert = db.prepare(
     `INSERT INTO settings (key, value) VALUES (?, ?)
@@ -246,4 +270,25 @@ export function updateModelSettings(db: DatabaseSync, patch: unknown): ModelSett
     }
   }
   return readModelSettings(db);
+}
+
+/**
+ * 后台接口：GET 读当前设置，PUT 部分更新。
+ * 错误统一为 { error, message }；校验失败返回 400，不写库。
+ */
+export function registerModelSettingsRoutes(app: Hono, db: DatabaseSync): void {
+  app.get("/api/admin/model-settings", (c) => c.json(readModelSettings(db)));
+
+  app.put("/api/admin/model-settings", async (c) => {
+    const body = await readJsonBody(c);
+    if (!body.ok) return badRequest(c, "请求体必须是 JSON");
+    try {
+      return c.json(updateModelSettings(db, body.value));
+    } catch (error) {
+      if (error instanceof ModelSettingsError) {
+        return c.json({ error: error.code, message: error.message }, error.status);
+      }
+      throw error;
+    }
+  });
 }
