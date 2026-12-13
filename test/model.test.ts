@@ -4,7 +4,7 @@ import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Serv
 import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import type { ModelRunnerOptions } from "../src/server/model.ts";
+import { scoreItem, screenItem, type ModelApiOptions, type ModelRunnerOptions } from "../src/server/model.ts";
 import { updateModelSettings } from "../src/server/model-settings.ts";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
@@ -901,6 +901,64 @@ test("打分请求超时不会写 judgment，记录失败且不改变条目状�
   await runnerOf(server).tick();
   assert.equal(gateway.chatRequests.length, 2);
   assert.equal(withDb(server, (db) => countRows(db, "SELECT COUNT(*) AS count FROM model_judgments WHERE item_id = ?", itemId)), 1);
+});
+
+test("scoreItem 只按完整身份复用：换打分提示词会重新调用并保存新版本", async (t) => {
+  const { gateway, server } = await startHarness(t);
+  const topicId = await createTopic(server, "主题", "兴趣画像");
+  const tagId = await createTag(server, topicId, "标签");
+  const pushed = await push(server, "bilibili", [item({ title: "评测素材", tagIds: [tagId] })]);
+  const itemId = pushedId(pushed);
+
+  const db = new DatabaseSync(server.dbPath);
+  try {
+    const options: ModelApiOptions = {
+      baseUrl: gateway.baseUrl,
+      screeningModel: SCREENING_MODEL,
+      scoringModel: SCORING_MODEL,
+    };
+    const screening = await screenItem(db, itemId, options);
+    const first = await scoreItem(db, itemId, screening, options);
+    assert.equal(first?.promptVersion, 1);
+    assert.equal(gateway.screeningRequests.length, 1);
+    assert.equal(gateway.chatRequests.length, 1);
+    assert.match(gateway.chatRequests[0]!.body.messages[0]!.content, /你是内容评分器/);
+
+    // 同一完整身份直接复用，不重复调用。
+    const repeated = await scoreItem(db, itemId, screening, options);
+    assert.equal(repeated?.id, first?.id);
+    assert.equal(gateway.chatRequests.length, 1);
+
+    // 改提示词后版本升到 2，身份不同，必须重新调用并另存一行。
+    const settings = updateModelSettings(db, { scoringPrompt: "新的打分提示词：只输出 JSON。" });
+    assert.equal(settings.scoringPromptVersion, 2);
+    const second = await scoreItem(db, itemId, screening, options);
+    assert.equal(second?.promptVersion, 2);
+    assert.notEqual(second?.id, first?.id);
+    assert.equal(gateway.chatRequests.length, 2);
+    assert.match(gateway.chatRequests[1]!.body.messages[0]!.content, /新的打分提示词/);
+
+    const repeatedSecond = await scoreItem(db, itemId, screening, options);
+    assert.equal(repeatedSecond?.id, second?.id);
+    assert.equal(gateway.chatRequests.length, 2);
+
+    const rows = (
+      db.prepare("SELECT prompt_version, model FROM model_judgments ORDER BY id").all() as {
+        prompt_version: number;
+        model: string;
+      }[]
+    ).map((row) => ({ prompt_version: row.prompt_version, model: row.model }));
+    assert.deepEqual(rows, [
+      { prompt_version: 1, model: SCORING_MODEL },
+      { prompt_version: 2, model: SCORING_MODEL },
+    ]);
+  } finally {
+    db.close();
+  }
+
+  // 线上 runner 仍然按「同内容同主题有任意 judgment 就跳过」，不会自动重打分。
+  await runnerOf(server).tick();
+  assert.equal(gateway.chatRequests.length, 2);
 });
 
 test("初筛挡掉的多个条目都不产生任何打分调用", async (t) => {
