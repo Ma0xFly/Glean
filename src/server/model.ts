@@ -19,6 +19,11 @@ export interface ModelApiOptions {
   scoringModel: string;
   apiKey?: string;
   fetchImpl?: FetchLike;
+  /**
+   * 单次模型请求的超时。默认 60 秒；环境变量入口限制最小 1000ms，
+   * 测试为了不拖慢用例可以直接传更小的值。
+   */
+  requestTimeoutMs?: number;
 }
 
 export interface ScreeningRecord {
@@ -234,22 +239,53 @@ export function readInterestProfilesVersion(db: DatabaseSync): string {
 /* 模型请求                                                                  */
 /* ------------------------------------------------------------------------- */
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function resolveRequestTimeout(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) return DEFAULT_REQUEST_TIMEOUT_MS;
+  return Math.min(MAX_TIMEOUT_MS, Math.max(1, Math.floor(value)));
+}
+
+function requestError(error: unknown, timeoutMs: number): ModelCallError {
+  const name = error instanceof Error ? error.name : "";
+  const message = error instanceof Error ? error.message : String(error);
+  if (name === "TimeoutError" || /timeout/i.test(message)) {
+    return new ModelCallError(`模型请求超时（timeout ${timeoutMs}ms）：${message}`);
+  }
+  return new ModelCallError(`模型请求失败：${message}`);
+}
+
 async function postJson(
   fetchImpl: FetchLike | undefined,
   url: string,
   body: unknown,
   apiKey: string | undefined,
+  requestTimeoutMs: number | undefined,
 ): Promise<unknown> {
   const key = apiKey?.trim();
-  const response = await (fetchImpl ?? fetch)(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(key ? { Authorization: `Bearer ${key}` } : {}),
-    },
-    body: JSON.stringify(body),
-  });
-  const text = await response.text();
+  const timeoutMs = resolveRequestTimeout(requestTimeoutMs);
+  let response: Response;
+  try {
+    response = await (fetchImpl ?? fetch)(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    throw requestError(error, timeoutMs);
+  }
+
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    throw requestError(error, timeoutMs);
+  }
   if (!response.ok) {
     throw new ModelCallError(`模型接口返回 ${response.status}：${text.slice(0, 500)}`);
   }
@@ -417,6 +453,7 @@ export async function screenItem(db: DatabaseSync, itemId: number, options: Mode
     `${options.baseUrl.replace(/\/+$/, "")}/v1/systemone`,
     { model: options.screeningModel, state, questions },
     options.apiKey,
+    options.requestTimeoutMs,
   );
   const parsed = systemOneResponseSchema.safeParse(response);
   if (!parsed.success) {
@@ -602,6 +639,7 @@ export async function scoreItem(
       response_format: { type: "json_object" },
     },
     options.apiKey,
+    options.requestTimeoutMs,
   );
 
   const completion = chatCompletionSchema.safeParse(response);

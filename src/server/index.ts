@@ -7,7 +7,7 @@ import { createRequestHandler, type ServerBuild } from "react-router";
 import type { ViteDevServer } from "vite";
 import { createApp } from "./app.ts";
 import { openDatabase } from "./db.ts";
-import { createModelRunner } from "./model.ts";
+import { createModelRunner, DEFAULT_REQUEST_TIMEOUT_MS } from "./model.ts";
 import { createServerHandler, isApiPath, type WebHandler } from "./request.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -35,6 +35,12 @@ function readConcurrency(name: "MODEL_SCREENING_CONCURRENCY" | "MODEL_SCORING_CO
   return Number.isInteger(value) && value >= 1 && value <= 16 ? value : 2;
 }
 
+/** 单次模型请求超时；环境变量要求至少 1000ms，避免把正常请求误杀。 */
+function readRequestTimeout(): number {
+  const value = Number(process.env.MODEL_REQUEST_TIMEOUT_MS ?? "");
+  return Number.isInteger(value) && value >= 1_000 ? value : DEFAULT_REQUEST_TIMEOUT_MS;
+}
+
 const httpServer = createServer();
 const vite = await openVite(httpServer);
 const web = await openWebHandler(vite);
@@ -55,6 +61,7 @@ const modelRunner =
         apiKey: MAGPIE_API_KEY,
         screeningConcurrency: readConcurrency("MODEL_SCREENING_CONCURRENCY"),
         scoringConcurrency: readConcurrency("MODEL_SCORING_CONCURRENCY"),
+        requestTimeoutMs: readRequestTimeout(),
       })
     : undefined;
 modelRunner?.start();
