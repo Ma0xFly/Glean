@@ -315,7 +315,7 @@ function TagBlock({
       <div className="space-y-2">
         <h4 className="text-[13px] font-semibold text-ink-2">互动量上下限</h4>
         <p className="text-[12px] leading-relaxed text-ink-4">
-          下限可空。B站按收藏数、X 按点赞数筛选；两边都留空表示不设上下限。
+          下限留空 = 这个标签不做数字筛选，上限也不会生效。B站按收藏数、X 按点赞数筛选；填了下限后，上限留空表示不设上限。
         </p>
         {(["bilibili", "x"] as const).map((source) => {
           const limit = limits.find((entry) => entry.source === source);
