@@ -49,7 +49,7 @@ export default function AdminModel() {
   return (
     <AdminPage
       title="模型判断"
-      subtitle="达标线和排序权重立即作用于已有判断；提示词内容变化才升版本，保存后下一轮判断使用新版本。"
+      subtitle="达标线和排序权重立即作用于已有判断；提示词每次保存都升一版，保存后下一轮判断使用新版本。"
     >
       {actionData?.error ? (
         <p role="alert" className="mb-4 rounded-control bg-hot-soft px-3 py-2 text-[13px] text-hot">
@@ -124,7 +124,7 @@ export default function AdminModel() {
         </Card>
 
         <Card title="初筛提示词" right={<span className="chip num">第 {settings.screeningPromptVersion} 版</span>}>
-          <Field label="固定部分" hint="主题兴趣画像由程序逐条追加在后面；内容变化才升版本">
+          <Field label="固定部分" hint="主题兴趣画像由程序逐条追加在后面；内容相同也会升版本（一次保存算一版）">
             <Textarea
               name="screeningPrompt"
               rows={16}
@@ -136,7 +136,7 @@ export default function AdminModel() {
         </Card>
 
         <Card title="打分提示词" right={<span className="chip num">第 {settings.scoringPromptVersion} 版</span>}>
-          <Field label="固定部分" hint="程序会自动追加该主题兴趣画像和最近 20 条反馈原因；内容变化才升版本">
+          <Field label="固定部分" hint="程序会自动追加该主题兴趣画像和最近 20 条反馈原因；内容相同也会升版本（一次保存算一版）">
             <Textarea
               name="scoringPrompt"
               rows={12}

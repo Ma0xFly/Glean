@@ -427,7 +427,7 @@ async function startGateway(): Promise<Gateway> {
   return gateway;
 }
 
-test("提示词内容变了才升版本，新条目初筛行记录新版本", async (t) => {
+test("每次带提示词保存都升版本，新条目初筛行记录新版本", async (t) => {
   const gateway = await startGateway();
   const model: Omit<ModelRunnerOptions, "db"> = {
     baseUrl: gateway.baseUrl,
@@ -456,10 +456,10 @@ test("提示词内容变了才升版本，新条目初筛行记录新版本", as
   assert.equal(settings.body.scoringPromptVersion, 1);
 
   settings = await putSettings(server, { screeningPrompt: "新的初筛提示词" });
-  assert.equal(settings.body.screeningPromptVersion, 2);
+  assert.equal(settings.body.screeningPromptVersion, 3);
 
   settings = await putSettings(server, { scoringPrompt: "新的打分提示词" });
-  assert.equal(settings.body.screeningPromptVersion, 2);
+  assert.equal(settings.body.screeningPromptVersion, 3);
   assert.equal(settings.body.scoringPromptVersion, 2);
 
   const second = await push(server, "bilibili", [item({ title: "新条目", tagIds: [tagId] })]);
@@ -476,11 +476,13 @@ test("提示词内容变了才升版本，新条目初筛行记录新版本", as
       ).map((row) => [row.item_id, row.prompt_version]),
     ),
   );
-  assert.deepEqual(versions, { [firstId]: 1, [secondId]: 2 });
+  assert.deepEqual(versions, { [firstId]: 1, [secondId]: 3 });
 
-  // 修改达标线只影响读取；再次 tick 不会产生新的初筛或打分调用。
+  // 修改达标线只影响读取；不带提示词的保存不升版本，也不会产生新的初筛或打分调用。
   const raised = await putSettings(server, { fitMin: 3 });
   assert.equal(raised.status, 200);
+  assert.equal(raised.body.screeningPromptVersion, 3);
+  assert.equal(raised.body.scoringPromptVersion, 2);
   await server.modelRunner!.tick();
   assert.equal(gateway.screeningRequests, 2);
   assert.equal(gateway.chatRequests, 2);
