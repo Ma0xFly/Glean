@@ -265,7 +265,10 @@ def load_sources_file(path: Path) -> dict[str, object]:
 
 def load_settings() -> Settings:
     """地址和执行文件可来自 sources.json；令牌只认进程环境变量和仓库根 .env。"""
-    env_values = parse_env_file(ENV_FILE)
+    # 测试要显式排除仓库根 .env（它可能带真实密钥）；运行时不设这个变量就照旧读它。
+    # 空串或纯空白视为没设，避免把 Path("") 当成当前目录。
+    env_override = os.environ.get("GLEAN_ENV_FILE", "").strip()
+    env_values = parse_env_file(Path(env_override) if env_override else ENV_FILE)
     source_values = load_sources_file(SOURCES_FILE)
 
     def pick(env_key: str, source_key: str, default: str) -> str:

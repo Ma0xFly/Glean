@@ -435,7 +435,9 @@ class PusherTest(unittest.TestCase):
             env["ZLZCHAT_API_KEY"] = key
         return env
 
-    def run_pusher(self, script=PUSH_PY, token=TOKEN, url=None, bin_path=None, env_overrides=None):
+    def run_pusher(
+        self, script=PUSH_PY, token=TOKEN, url=None, bin_path=None, env_overrides=None, env_file=None
+    ):
         env = os.environ.copy()
         for key in (
             "GLEAN_URL",
@@ -446,6 +448,7 @@ class PusherTest(unittest.TestCase):
             "WECHAT_SSH_BIN",
             "WECHAT_SSH_ALIAS",
             "ZLZCHAT_API_KEY",
+            "GLEAN_ENV_FILE",
             "NO_PROXY",
             "no_proxy",
         ):
@@ -461,6 +464,9 @@ class PusherTest(unittest.TestCase):
         # 避免开发机的 HTTP 代理把发往假服务的请求带走。
         env["NO_PROXY"] = "127.0.0.1,localhost"
         env["no_proxy"] = "127.0.0.1,localhost"
+        # 检出里可能有一个带真实密钥的仓库根 .env；默认让脚本读一个不存在的文件，
+        # 用例只认显式传入的配置。需要读 .env 的用例自己传 env_file。
+        env["GLEAN_ENV_FILE"] = str(env_file if env_file is not None else self.tmp / "absent.env")
         return subprocess.run(
             [sys.executable, str(script)],
             env=env,
@@ -1687,13 +1693,13 @@ class PusherTest(unittest.TestCase):
 
         # 1) 环境变量令牌优先于 .env；地址和执行文件来自 .env。
         self.server.token = "env-token"
-        completed = self.run_pusher(script=script, token="env-token")
+        completed = self.run_pusher(script=script, token="env-token", env_file=env_file)
         self.assert_one_summary_line(completed)
         self.assertEqual(self.server.config_requests[-1], "Bearer env-token")
 
         # 2) 没有环境变量时 .env 优先于 sources.json（令牌、地址和执行文件都来自 .env）。
         self.server.token = "dotenv-token"
-        completed = self.run_pusher(script=script, token=None)
+        completed = self.run_pusher(script=script, token=None, env_file=env_file)
         self.assert_one_summary_line(completed)
         self.assertEqual(self.server.config_requests[-1], "Bearer dotenv-token")
 
@@ -1710,17 +1716,29 @@ class PusherTest(unittest.TestCase):
             encoding="utf-8",
         )
         config_calls_before = len(self.server.config_requests)
-        completed = self.run_pusher(script=script, token=None)
+        completed = self.run_pusher(script=script, token=None, env_file=env_file)
         self.assertEqual(completed.returncode, 1)
         self.assertIn("缺少 INGEST_TOKEN", completed.stderr)
         self.assertEqual(len(self.server.config_requests), config_calls_before)
 
         # 4) 同一个 sources.json 配好地址/执行文件后，环境变量令牌照常工作。
         self.server.token = "env-token"
-        completed = self.run_pusher(script=script, token="env-token")
+        completed = self.run_pusher(script=script, token="env-token", env_file=env_file)
         self.assert_one_summary_line(completed)
         self.assertEqual(self.server.config_requests[-1], "Bearer env-token")
         self.assertEqual(self.server.failure_requests, [])
+
+        # 5) 不显式给 env_file 时仓库根的 .env 不参与：就算它写了令牌也报缺令牌。
+        env_file.write_text('INGEST_TOKEN="dotenv-token"\n', encoding="utf-8")
+        completed = self.run_pusher(script=script, token=None)
+        self.assertEqual(completed.returncode, 1)
+        self.assertIn("缺少 INGEST_TOKEN", completed.stderr)
+
+        # 6) 显式指向这个 .env 时照常读取；开关只用来让测试避开真实 .env。
+        self.server.token = "dotenv-token"
+        completed = self.run_pusher(script=script, token=None, env_file=env_file)
+        self.assert_one_summary_line(completed)
+        self.assertEqual(self.server.config_requests[-1], "Bearer dotenv-token")
 
     def test_missing_token_exits_1_before_contacting_server(self):
         self.start_server([make_config([])])
