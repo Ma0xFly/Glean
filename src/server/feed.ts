@@ -19,6 +19,14 @@ export type CollectionMethod = "keyword" | "account" | "manual";
 export const REJECTION_REASONS = ["blocked", "out_of_range", "disliked", "below_threshold"] as const;
 export type RejectionReason = (typeof REJECTION_REASONS)[number];
 
+/** 搜索词上限：手改 URL 再长也只截到这里，避免构造超长 LIKE 模式拖慢查询。 */
+export const SEARCH_QUERY_MAX_LENGTH = 100;
+
+/** 页面和接口共用：去掉首尾空白，空串表示不筛；超长截断而不是报错，坏链接不该把页面变成 500。 */
+export function normalizeSearchQuery(value: string | null | undefined): string {
+  return (value ?? "").trim().slice(0, SEARCH_QUERY_MAX_LENGTH);
+}
+
 export interface FeedTag {
   id: number;
   name: string;
@@ -93,6 +101,8 @@ export interface FeedTopic {
 export interface FeedFilter {
   topicId: number | null;
   tagId: number | null;
+  /** 搜索词：只匹配标题和简介，空串等于不筛；和主题、标签取交集。 */
+  q?: string;
 }
 
 /** 落选列表在信息流筛选之外再按原因和信源收窄。 */
@@ -166,7 +176,7 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
     "i.rejection_reason IS NULL",
     "NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id)",
   ];
-  const params: number[] = [];
+  const params: (string | number)[] = [];
   pushFilterClauses(clauses, params, filter);
 
   const rows = db
@@ -241,7 +251,7 @@ function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
 export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedItem[] {
   const settings = readModelSettings(db);
   const clauses = ["i.rejection_reason IS NULL"];
-  const params: number[] = [];
+  const params: (string | number)[] = [];
   pushFilterClauses(clauses, params, filter);
 
   const rows = db
@@ -375,14 +385,27 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
   return items;
 }
 
+/** LIKE 把 % 和 _ 当通配符；连反斜杠一起转义，用户输入才能按字面匹配。 */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (match) => `\\${match}`);
+}
+
 /**
- * 标签条件在 SQL 里收窄；主题归属要先 readEffectiveTopics 再按单个主题等值过滤，
+ * 标签和搜索词在 SQL 里收窄；主题归属要先 readEffectiveTopics 再按单个主题等值过滤，
  * 这样多主题条目不会在两个主题筛选下都出现。
  */
 function pushFilterClauses(clauses: string[], params: (string | number)[], filter: FeedFilter): void {
   if (filter.tagId !== null) {
     clauses.push("EXISTS (SELECT 1 FROM item_tags it WHERE it.item_id = i.id AND it.tag_id = ?)");
     params.push(filter.tagId);
+  }
+  const q = normalizeSearchQuery(filter.q);
+  if (q !== "") {
+    // 只搜标题和简介：正文长且不稳定，几百条数据用 LIKE 全表扫已经够快，不值得为它加 FTS。
+    // COLLATE NOCASE 让英文大小写不敏感；中文没有大小写，行为不变。
+    const pattern = `%${escapeLike(q)}%`;
+    clauses.push(`(i.title COLLATE NOCASE LIKE ? ESCAPE '\\' OR i.summary COLLATE NOCASE LIKE ? ESCAPE '\\')`);
+    params.push(pattern, pattern);
   }
 }
 
@@ -678,7 +701,9 @@ export function registerFeedRoutes(app: Hono, db: DatabaseSync): void {
     if (!topicId.ok || !tagId.ok) {
       return c.json({ error: "invalid_query", message: "topicId 和 tagId 必须是正整数" }, 400);
     }
-    const filter = { topicId: topicId.value, tagId: tagId.value };
+    // 搜索词和页面 loader 用同一份归一化：去空白、超长截断，空串等于不筛。
+    const q = normalizeSearchQuery(c.req.query("q"));
+    const filter = { topicId: topicId.value, tagId: tagId.value, q };
 
     if (view === "rejected") {
       // 原因和信源只对落选列表有意义；情报和精选收到这些参数直接忽略。

@@ -336,6 +336,100 @@ test("/api/feed?view=rejected 也按北京采集日期倒序分组", async (t) =
   );
 });
 
+test("/api/feed 的 q 搜标题和简介、英文大小写不敏感，%/_ 按字面匹配，并与主题、标签取交集", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicA = await createTopic(server, "搜索主题 A");
+  const tagA = await createTag(server, topicA, "搜索标签 A");
+  const topicB = await createTopic(server, "搜索主题 B");
+  const tagB = await createTag(server, topicB, "搜索标签 B");
+
+  const pushed = await push(server, "x", [
+    item({ title: "Agent 入门", summary: "讲工具使用", tagIds: [tagA], publishedAt: "2026-03-01T00:00:00Z" }),
+    item({ title: "闲聊", summary: "关于 aGeNt 的讨论", tagIds: [tagA], publishedAt: "2026-03-02T00:00:00Z" }),
+    item({ title: "百分号 %_ 特殊", tagIds: [tagB], publishedAt: "2026-03-03T00:00:00Z" }),
+    item({ title: "无关条目", summary: "没有关键词", tagIds: [tagB], publishedAt: "2026-03-04T00:00:00Z" }),
+  ]);
+  assert.equal(pushed.status, 200);
+
+  const search = (params: Record<string, string>): Promise<JsonResult<FeedPayload>> =>
+    requestJson(`${server.baseUrl}/api/feed?${new URLSearchParams(params)}`);
+  const titles = (result: JsonResult<FeedPayload>): string[] => result.body.items.map((entry) => entry.title);
+
+  // 标题命中 + 简介命中，组内仍按发布时间倒序。
+  assert.deepEqual(titles(await search({ q: "agent" })), ["闲聊", "Agent 入门"]);
+  assert.deepEqual(titles(await search({ q: "AGENT" })), ["闲聊", "Agent 入门"], "英文大小写不敏感");
+  assert.deepEqual(titles(await search({ q: "工具使用" })), ["Agent 入门"], "简介也参与匹配");
+
+  // % 和 _ 不转义会匹配所有条目；只该命中标题里带这两个字符的那一条。
+  assert.deepEqual(titles(await search({ q: "%" })), ["百分号 %_ 特殊"]);
+  assert.deepEqual(titles(await search({ q: "_" })), ["百分号 %_ 特殊"]);
+
+  const all = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`);
+  assert.deepEqual(titles(await search({ q: "  agent  " })), ["闲聊", "Agent 入门"], "首尾空白不影响匹配");
+  assert.deepEqual(titles(await search({ q: "   " })), titles(all), "纯空白等于不筛");
+  assert.deepEqual(titles(await search({ q: "" })), titles(all), "空 q 等于不筛");
+
+  // 搜索和主题/标签是交集，不互相覆盖。
+  assert.deepEqual(titles(await search({ q: "agent", topicId: String(topicA) })), ["闲聊", "Agent 入门"]);
+  assert.deepEqual(titles(await search({ q: "agent", tagId: String(tagA) })), ["闲聊", "Agent 入门"]);
+  assert.deepEqual(titles(await search({ q: "agent", topicId: String(topicB) })), []);
+  assert.deepEqual(titles(await search({ q: "工具使用", tagId: String(tagB) })), []);
+  assert.deepEqual(
+    titles(await search({ q: "agent", topicId: String(topicA), tagId: String(tagA) })),
+    ["闲聊", "Agent 入门"],
+  );
+});
+
+test("/api/feed 的 liked 和 rejected 也受 q 约束，落选还能和 reason、source 组合", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const likedPush = await push(server, "bilibili", [
+    item({ title: "共同词 点赞", url: "https://example.com/up-match" }),
+    item({ title: "别的 点赞", url: "https://example.com/up-other" }),
+  ]);
+  assert.equal(likedPush.status, 200);
+  const rejectedPush = await push(server, "x", [
+    item({ title: "共同词 点踩", url: "https://example.com/down-match" }),
+    item({ title: "别的 点踩", url: "https://example.com/down-other" }),
+  ]);
+  assert.equal(rejectedPush.status, 200);
+  const upMatch = likedPush.body.results[0]!.id!;
+  const upOther = likedPush.body.results[1]!.id!;
+  const downMatch = rejectedPush.body.results[0]!.id!;
+  const downOther = rejectedPush.body.results[1]!.id!;
+  assert.ok(upMatch && upOther && downMatch && downOther);
+
+  const feedback = async (id: number, verdict: "up" | "down"): Promise<void> => {
+    const response = await fetch(`${server.baseUrl}/api/items/${id}/feedback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ verdict }),
+    });
+    assert.equal(response.status, 200);
+  };
+  await feedback(upMatch, "up");
+  await feedback(upOther, "up");
+  await feedback(downMatch, "down");
+  await feedback(downOther, "down");
+
+  const view = (params: Record<string, string>): Promise<JsonResult<FeedPayload>> =>
+    requestJson(`${server.baseUrl}/api/feed?${new URLSearchParams(params)}`);
+  const titles = (result: JsonResult<FeedPayload>): string[] => result.body.items.map((entry) => entry.title);
+
+  assert.deepEqual(titles(await view({ view: "liked", q: "共同词" })), ["共同词 点赞"]);
+  assert.deepEqual(titles(await view({ view: "rejected", q: "共同词" })), ["共同词 点踩"]);
+  assert.deepEqual(
+    titles(await view({ view: "rejected", q: "共同词", reason: "disliked", source: "x" })),
+    ["共同词 点踩"],
+    "搜索和落选的原因、信源取交集",
+  );
+  assert.deepEqual(titles(await view({ view: "rejected", q: "共同词", reason: "disliked", source: "bilibili" })), []);
+  assert.deepEqual(titles(await view({ view: "rejected", q: "共同词", reason: "blocked" })), []);
+});
+
 test("/api/items/:id 返回详情，未知编号返回 404", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());

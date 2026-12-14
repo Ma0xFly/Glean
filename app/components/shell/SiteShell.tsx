@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation, useNavigation } from "react-router";
 import type { FeedTopic } from "../../../src/server/feed.ts";
-import { IconArchive, IconChevronLeft, IconFilter, IconList, IconMonitor, IconPlus, IconStar } from "../icons";
+import { IconArchive, IconChevronLeft, IconFilter, IconList, IconMonitor, IconPlus, IconSearch, IconStar } from "../icons";
 import { Wordmark } from "../Wordmark";
 import { ThemeSwitch } from "./ThemeSwitch";
 
@@ -73,16 +73,21 @@ function useTopicParam(): string | null {
 /** 主题筛选只在三个列表页有意义；详情、手动添加等页面点主题回到情报页。 */
 const LIST_PATHS = [NAV.feed.to, NAV.worth.to, NAV.rejected.to];
 
-/** 侧栏主题入口只改 topicId；落选页的 reason/source 是同一页的其它收窄条件，切主题时保留。 */
+/**
+ * 侧栏主题入口只改 topicId；同一页的其它收窄条件保留：搜索词三个列表页都带上，
+ * 落选页的 reason/source 也是同一页的筛选，切主题时不能丢。
+ */
 function topicHref(basePath: string, search: string, topicId: number | null): string {
   const params = new URLSearchParams();
+  const current = new URLSearchParams(search);
   if (basePath === NAV.rejected.to) {
-    const current = new URLSearchParams(search);
     for (const key of ["reason", "source"]) {
       const value = current.get(key);
       if (value !== null && value !== "") params.set(key, value);
     }
   }
+  const q = current.get("q");
+  if (q !== null && q !== "") params.set("q", q);
   if (topicId !== null) params.set("topicId", String(topicId));
   const query = params.toString();
   return query ? `${basePath}?${query}` : basePath;
@@ -242,23 +247,56 @@ export function PhoneBar({ back, title, leading, actions }: PhoneBarProps) {
   );
 }
 
-export function FilterBarButton({ active, expanded, onClick }: { active: boolean; expanded: boolean; onClick: () => void }) {
+/** 手机顶栏两个图标按钮共用的外形和选中圆点；只有图标和 aria 文案不同。 */
+function BarButton({
+  active,
+  expanded,
+  onClick,
+  label,
+  hasPopup,
+  children,
+}: {
+  active: boolean;
+  expanded: boolean;
+  onClick: () => void;
+  label: string;
+  hasPopup?: boolean;
+  children: ReactNode;
+}) {
   return (
     <button
       type="button"
-      aria-label={active ? "筛选（已选）" : "筛选"}
-      aria-haspopup="dialog"
+      aria-label={label}
+      aria-haspopup={hasPopup ? "dialog" : undefined}
       aria-expanded={expanded}
       onClick={onClick}
       className={`relative grid size-10 shrink-0 place-items-center rounded-full transition-colors active:bg-bg-sunk ${
         active ? "text-accent" : "text-ink-2"
       }`}
     >
-      <IconFilter size={20} />
+      {children}
       {active ? <span className="absolute right-[7px] top-[7px] size-1.5 rounded-full bg-accent" aria-hidden="true" /> : null}
     </button>
   );
 }
+
+export function FilterBarButton({ active, expanded, onClick }: { active: boolean; expanded: boolean; onClick: () => void }) {
+  return (
+    <BarButton active={active} expanded={expanded} onClick={onClick} label={active ? "筛选（已选）" : "筛选"} hasPopup>
+      <IconFilter size={20} />
+    </BarButton>
+  );
+}
+
+/** 手机顶栏的搜索入口；展开后输入框就排在顶栏下面，不另做底部面板。 */
+export function SearchBarButton({ active, expanded, onClick }: { active: boolean; expanded: boolean; onClick: () => void }) {
+  return (
+    <BarButton active={active} expanded={expanded} onClick={onClick} label={active ? "搜索（已输入关键词）" : "搜索"}>
+      <IconSearch size={20} />
+    </BarButton>
+  );
+}
+
 
 export function SiteShell({ topics, children }: { topics: FeedTopic[]; children: ReactNode }) {
   const navigation = useNavigation();

@@ -544,3 +544,169 @@ test("手机筛选面板按主题折叠，默认展开当前主题", async (t) =
   assert.ok(tagOnly.includes(">插件生态<"), "只带 tagId 时展开标签所属主题");
   assert.ok(tagOnly.includes('aria-label="收起 Omarchy 的标签"'));
 });
+
+test("搜索按标题和简介过滤、回填输入框，筛选链接保留 q，清除后恢复全量", async (t) => {
+  const server = await startPagesServer(t);
+  const topic = await createTopic(server, "搜索页主题");
+  const tag = await createTag(server, topic, "搜索页标签");
+
+  const pushed = await fetch(`${server.baseUrl}/api/ingest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: "bilibili",
+      items: [
+        {
+          title: "Alpha 标题命中",
+          url: `https://example.com/${randomUUID()}`,
+          publishedAt: "2026-08-01T00:00:00Z",
+          tagIds: [tag],
+        },
+        {
+          title: "只有简介命中",
+          summary: "这里也提到 alpha",
+          url: `https://example.com/${randomUUID()}`,
+          publishedAt: "2026-08-02T00:00:00Z",
+          tagIds: [tag],
+        },
+        {
+          title: "完全无关",
+          summary: "beta",
+          url: `https://example.com/${randomUUID()}`,
+          publishedAt: "2026-08-03T00:00:00Z",
+          tagIds: [tag],
+        },
+      ],
+    }),
+  });
+  assert.equal(pushed.status, 200);
+
+  const response = await fetch(`${server.baseUrl}/?q=alpha`);
+  assert.equal(response.status, 200);
+  const markup = renderedMarkup(await response.text());
+  const input = markup.match(/<input\b[^>]*name="q"[^>]*>/)?.[0];
+  assert.ok(input, "页面有搜索输入框");
+  assert.match(input, /value="alpha"/, "搜索框回填当前关键词");
+  assert.ok(markup.includes("Alpha 标题命中"), "标题命中");
+  assert.ok(markup.includes("只有简介命中"), "简介命中");
+  assert.ok(!markup.includes("完全无关"), "不匹配的条目不出现");
+  assert.ok(markup.includes('aria-label="搜索（已输入关键词）"'), "手机顶栏搜索入口显示已输入状态");
+
+  const chip = markup.match(/<a\b[^>]*aria-label="取消搜索：alpha"[^>]*>/)?.[0];
+  assert.ok(chip, "有可清除的搜索胶囊");
+  assert.equal(chip.match(/href="([^"]*)"/)?.[1], "/", "只有搜索时，清除链接回到列表根路径");
+
+  const filtered = renderedMarkup(
+    await (await fetch(`${server.baseUrl}/?q=alpha&topicId=${topic}`)).text(),
+  );
+  assert.ok(filtered.includes(`href="/?topicId=${topic}&amp;q=alpha"`), "「全部标签」链接保留 q");
+  assert.ok(
+    filtered.includes(`href="/?topicId=${topic}&amp;tagId=${tag}&amp;q=alpha"`),
+    "标签链接保留 q",
+  );
+  const filteredChip = filtered.match(/<a\b[^>]*aria-label="取消搜索：alpha"[^>]*>/)?.[0];
+  assert.ok(filteredChip);
+  const filteredChipHref = filteredChip.match(/href="([^"]*)"/)?.[1];
+  assert.equal(filteredChipHref, `/?topicId=${topic}`, "清除搜索保留主题筛选");
+
+  const cleared = renderedMarkup(await (await fetch(`${server.baseUrl}${filteredChipHref}`)).text());
+  assert.ok(cleared.includes("Alpha 标题命中") && cleared.includes("完全无关"), "清除搜索后恢复全量");
+  assert.ok(!cleared.includes('aria-label="取消搜索：alpha"'));
+});
+
+test("搜索无结果与筛选无结果的空状态文案不同，并给出对应的清除入口", async (t) => {
+  const server = await startPagesServer(t);
+  const emptyTopic = await createTopic(server, "没有条目的主题");
+
+  const pushed = await fetch(`${server.baseUrl}/api/ingest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: "bilibili",
+      items: [{ title: "存在的条目", url: `https://example.com/${randomUUID()}` }],
+    }),
+  });
+  assert.equal(pushed.status, 200);
+
+  const searchEmpty = renderedMarkup(
+    await (await fetch(`${server.baseUrl}/?q=${encodeURIComponent("绝对不存在的词")}`)).text(),
+  );
+  assert.ok(searchEmpty.includes("没有找到「绝对不存在的词」"), "搜索无结果文案带关键词");
+  assert.ok(searchEmpty.includes("换一个关键词，或清除搜索。"));
+  assert.ok(!searchEmpty.includes("当前筛选下还没有情报"), "搜索无结果不套用筛选空状态");
+  const clearSearch = searchEmpty.match(/<a\b[^>]*>清除搜索<\/a>/)?.[0];
+  assert.ok(clearSearch, "空状态提供清除搜索");
+  assert.equal(clearSearch.match(/href="([^"]*)"/)?.[1], "/", "无其它筛选时回到列表根路径");
+
+  const filterEmpty = renderedMarkup(
+    await (await fetch(`${server.baseUrl}/?topicId=${emptyTopic}`)).text(),
+  );
+  assert.ok(filterEmpty.includes("当前筛选下还没有情报"));
+  assert.ok(!filterEmpty.includes("没有找到"), "筛选无结果不显示搜索文案");
+  assert.ok(filterEmpty.includes("换一个主题或标签试试。"));
+  assert.ok(filterEmpty.match(/<a\b[^>]*>清除筛选<\/a>/), "空状态提供清除筛选");
+});
+
+test("/worth 与 /rejected 也回填并过滤，超长 q 被截断", async (t) => {
+  const server = await startPagesServer(t);
+
+  const pushed = await fetch(`${server.baseUrl}/api/ingest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: "bilibili",
+      items: [
+        { title: "精选共同词", url: `https://example.com/${randomUUID()}` },
+        { title: "精选无关词", url: `https://example.com/${randomUUID()}` },
+        { title: "落选共同词", url: `https://example.com/${randomUUID()}` },
+        { title: "落选无关词", url: `https://example.com/${randomUUID()}` },
+      ],
+    }),
+  });
+  assert.equal(pushed.status, 200);
+  const ingested = (await pushed.json()) as IngestResponse;
+  const [worthHit, worthOther, rejectedHit, rejectedOther] = ingested.results.map((entry) => entry.id!);
+  assert.ok(worthHit && worthOther && rejectedHit && rejectedOther);
+
+  const feedback = async (id: number, verdict: "up" | "down"): Promise<void> => {
+    const response = await fetch(`${server.baseUrl}/api/items/${id}/feedback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ verdict }),
+    });
+    assert.equal(response.status, 200);
+  };
+  await feedback(worthHit, "up");
+  await feedback(worthOther, "up");
+  await feedback(rejectedHit, "down");
+  await feedback(rejectedOther, "down");
+
+  const query = (value: string): string => new URLSearchParams({ q: value }).toString();
+  const worth = await fetch(`${server.baseUrl}/worth?${query("精选共同词")}`);
+  assert.equal(worth.status, 200);
+  const worthMarkup = renderedMarkup(await worth.text());
+  const worthInput = worthMarkup.match(/<input\b[^>]*name="q"[^>]*>/)?.[0];
+  assert.ok(worthInput);
+  assert.match(worthInput, /value="精选共同词"/, "精选页回填 q");
+  assert.ok(worthMarkup.includes("精选共同词"));
+  assert.ok(!worthMarkup.includes("精选无关词"));
+
+  const rejected = await fetch(`${server.baseUrl}/rejected?${query("落选共同词")}`);
+  assert.equal(rejected.status, 200);
+  const rejectedMarkup = renderedMarkup(await rejected.text());
+  const rejectedInput = rejectedMarkup.match(/<input\b[^>]*name="q"[^>]*>/)?.[0];
+  assert.ok(rejectedInput);
+  assert.match(rejectedInput, /value="落选共同词"/, "落选页回填 q");
+  assert.ok(rejectedMarkup.includes("落选共同词"));
+  assert.ok(!rejectedMarkup.includes("落选无关词"));
+  assert.ok(rejectedMarkup.includes('aria-label="取消搜索：落选共同词"'), "落选页也有搜索胶囊");
+
+  const long = "a".repeat(150);
+  const longResponse = await fetch(`${server.baseUrl}/?${query(long)}`);
+  assert.equal(longResponse.status, 200, "超长 q 不报 500");
+  const longMarkup = renderedMarkup(await longResponse.text());
+  const longInput = longMarkup.match(/<input\b[^>]*name="q"[^>]*>/)?.[0];
+  assert.ok(longInput);
+  assert.equal(longInput.match(/value="([^"]*)"/)?.[1]?.length, 100, "超长 q 截断到 100");
+  assert.ok(longMarkup.includes(`没有找到「${"a".repeat(100)}」`));
+});
