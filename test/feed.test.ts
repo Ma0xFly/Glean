@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { startTestServer, type TestServer } from "./helpers.ts";
+import { setFirstSeenAt, startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "feed-test-token";
 
@@ -15,7 +15,12 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<JsonResu
   return { status: response.status, body: (await response.json()) as T };
 }
 
-async function push(server: TestServer, source: string, items: Record<string, unknown>[]): Promise<JsonResult<Record<string, unknown>>> {
+interface IngestBody {
+  inserted: number;
+  results: { id: number | null }[];
+}
+
+async function push(server: TestServer, source: string, items: Record<string, unknown>[]): Promise<JsonResult<IngestBody>> {
   return requestJson(`${server.baseUrl}/api/ingest`, {
     method: "POST",
     headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
@@ -71,6 +76,7 @@ interface FeedItemPayload {
   title: string;
   author: string | null;
   publishedAt: string | null;
+  firstSeenAt: string;
   summary: string | null;
   engagement: Record<string, unknown> | null;
   tags: FeedTagPayload[];
@@ -96,7 +102,7 @@ function item(overrides: Record<string, unknown> = {}): Record<string, unknown> 
   return { title: "标题", url: `https://example.com/${randomUUID()}`, ...overrides };
 }
 
-test("/api/feed 返回全部情报，按发布时间从新到旧，未知时间排最后", async (t) => {
+test("/api/feed 返回全部情报，同一采集日内按发布时间从新到旧，未知时间排最后", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
@@ -142,6 +148,7 @@ test("/api/feed 返回全部情报，按发布时间从新到旧，未知时间�
   assert.equal(newest.url, newestUrl);
   assert.equal(newest.author, "作者甲");
   assert.equal(newest.publishedAt, "2026-01-03T00:30:00.000Z");
+  assert.ok(Number.isFinite(Date.parse(newest.firstSeenAt)), "列表接口返回 firstSeenAt");
   assert.equal(newest.summary, "最新简介");
   assert.equal(newest.score, null, "还没有打分的条目 score 为 null");
   assert.deepEqual(newest.engagement, { views: 12000, likes: 340, favorites: 56, comments: 7 });
@@ -253,6 +260,82 @@ test("/api/feed 的主题筛选按公众号订阅归属公众号文章", async (
   assert.deepEqual(emptyTopic.body.items, []);
 });
 
+test("/api/feed 按北京采集日期倒序分组，组内按发布时间倒序、未知时间最后，并返回 firstSeenAt", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const pushed = await push(server, "bilibili", [
+    item({ title: "前一日采集", publishedAt: "2026-12-20T00:00:00Z" }),
+    item({ title: "当日内旧发布", publishedAt: "2026-12-10T00:00:00Z" }),
+    item({ title: "当日内新发布", publishedAt: "2026-12-14T00:00:00Z" }),
+    item({ title: "当日未知发布" }),
+    item({ title: "同日同发布先推", publishedAt: "2026-12-13T00:00:00Z" }),
+    item({ title: "同日同发布后推", publishedAt: "2026-12-13T00:00:00Z" }),
+  ]);
+  assert.equal(pushed.status, 200);
+  const ids = pushed.body.results.map((entry) => entry.id!);
+  const seenAt = [
+    "2026-12-13T15:30:00.000Z", // 北京 12-13 23:30
+    "2026-12-14T01:00:00.000Z", // 北京 12-14 09:00
+    "2026-12-14T02:00:00.000Z",
+    "2026-12-13T16:30:00.000Z", // 北京 12-14 00:30，跨 UTC 日界但仍属 12-14
+    "2026-12-14T03:00:00.000Z",
+    "2026-12-14T04:00:00.000Z",
+  ];
+  setFirstSeenAt(
+    server,
+    ids.map((id, index) => ({ id, firstSeenAt: seenAt[index]! })),
+  );
+
+  const feed = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`);
+  assert.equal(feed.status, 200);
+  assert.deepEqual(
+    feed.body.items.map((entry) => entry.title),
+    [
+      "当日内新发布",
+      "同日同发布后推",
+      "同日同发布先推",
+      "当日内旧发布",
+      "当日未知发布",
+      "前一日采集",
+    ],
+  );
+  assert.equal(feed.body.items[0]!.firstSeenAt, "2026-12-14T02:00:00.000Z");
+  assert.equal(
+    feed.body.items.find((entry) => entry.title === "当日未知发布")?.firstSeenAt,
+    "2026-12-13T16:30:00.000Z",
+  );
+});
+
+test("/api/feed?view=rejected 也按北京采集日期倒序分组", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const pushed = await push(server, "bilibili", [
+    item({ title: "前一日落选", publishedAt: "2026-12-20T00:00:00Z" }),
+    item({ title: "当日落选", publishedAt: "2026-12-10T00:00:00Z" }),
+  ]);
+  assert.equal(pushed.status, 200);
+  const ids = pushed.body.results.map((entry) => entry.id!);
+  const rule = await requestJson<{ rule: { id: number } }>(`${server.baseUrl}/api/admin/rules`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ kind: "block", matchType: "keyword", pattern: "落选" }),
+  });
+  assert.equal(rule.status, 201);
+  setFirstSeenAt(server, [
+    { id: ids[0]!, firstSeenAt: "2026-12-13T15:30:00.000Z" },
+    { id: ids[1]!, firstSeenAt: "2026-12-13T16:30:00.000Z" }, // 北京 12-14 00:30
+  ]);
+
+  const rejected = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?view=rejected`);
+  assert.equal(rejected.status, 200);
+  assert.deepEqual(
+    rejected.body.items.map((entry) => entry.title),
+    ["当日落选", "前一日落选"],
+  );
+});
+
 test("/api/items/:id 返回详情，未知编号返回 404", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
@@ -284,6 +367,7 @@ test("/api/items/:id 返回详情，未知编号返回 404", async (t) => {
   assert.equal(detail.status, 200);
   assert.equal(detail.body.item.title, "详情标题");
   assert.equal(detail.body.item.url, "https://example.com/detail");
+  assert.ok(Number.isFinite(Date.parse(detail.body.item.firstSeenAt)), "详情接口返回 firstSeenAt");
   assert.equal(detail.body.item.transcript, "字幕内容");
   assert.equal(detail.body.item.content, "全文内容");
   assert.deepEqual(detail.body.item.engagement, { views: 100, likes: 9 });

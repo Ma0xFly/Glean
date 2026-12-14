@@ -7,9 +7,9 @@ import { readModelSettings } from "../../src/server/model-settings.ts";
 import { saveFeedbackSubmission } from "../../src/server/feedback.ts";
 import {
   ActiveFilterChips,
+  DayList,
   FeedFilterSheet,
   FeedFilters,
-  FeedList,
 } from "../components/feed/Feed";
 import { FeedbackForm } from "../components/feed/FeedbackForm";
 import { FilterBarButton, PhoneBar } from "../components/shell/SiteShell";
@@ -20,7 +20,7 @@ import type { loader as rootLoader } from "../root";
 
 export const meta: MetaFunction = () => [
   { title: "精选 · Glean" },
-  { name: "description", content: "排序分达到精选门槛或你点过 👍 的条目，按排序分从高到低排列" },
+  { name: "description", content: "排序分达到精选门槛或你点过 👍 的条目，按采集日期分组，组内按排序分从高到低排列" },
 ];
 
 /** 页面容错：筛选参数不合法时按未筛选处理，避免一条坏链接把页面变成 500。 */
@@ -101,7 +101,7 @@ export default function Worth() {
         <div>
           <h1 className="text-[24px] font-semibold leading-[1.3] tracking-tight text-ink">精选</h1>
           <p className="mt-1 text-[13px] text-ink-3">
-            排序分达到 {pickMinScore} 分或你点过 👍 的条目，按排序分从高到低；评分占七成、新鲜度占三成。
+            排序分达到 {pickMinScore} 分或你点过 👍 的条目，按采集日期分组，组内按排序分从高到低；评分占七成、新鲜度占三成。
           </p>
         </div>
         <span className="chip num shrink-0">{items.length} 条</span>
@@ -112,7 +112,7 @@ export default function Worth() {
       </div>
 
       <div className="flex items-center justify-between py-2 lg:hidden">
-        <p className="text-[12.5px] text-ink-4">按排序分从高到低 · 北京时间</p>
+        <p className="text-[12.5px] text-ink-4">按采集日期分组，组内按排序分从高到低 · 北京时间</p>
         <span className="num text-[12px] text-ink-4">{items.length} 条</span>
       </div>
 
@@ -140,7 +140,7 @@ export default function Worth() {
           </EmptyState>
         </div>
       ) : (
-        <FeedList
+        <DayList
           items={items}
           badge={(item) => <TopicBadge topicName={item.topicName} />}
           footer={(item) => (

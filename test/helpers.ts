@@ -38,6 +38,17 @@ export function withDb<T>(server: TestServer, work: (db: DatabaseSync) => T): T 
   }
 }
 
+/**
+ * 列表按首次入库时间分组，但入库接口不接收该时间；需要多天数据的测试在临时库里回填采集时间，
+ * 只作为测试前置数据，不改服务端行为，断言仍走接口和页面。
+ */
+export function setFirstSeenAt(server: TestServer, entries: readonly { id: number; firstSeenAt: string }[]): void {
+  withDb(server, (db) => {
+    const update = db.prepare("UPDATE items SET first_seen_at = ? WHERE id = ?");
+    for (const entry of entries) update.run(entry.firstSeenAt, entry.id);
+  });
+}
+
 export interface SeededScreening {
   isAd?: number;
   actionable?: number;

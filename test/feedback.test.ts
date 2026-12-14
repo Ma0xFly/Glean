@@ -331,7 +331,7 @@ test("反馈原因的空白、长度和非法输入", async (t) => {
   assert.equal(badItemId.status, 404);
 });
 
-test("精选里的 👍 条目按发布时间倒序、未知时间最后，并沿用主题和标签筛选", async (t) => {
+test("精选里的 👍 条目同一采集日内按发布时间倒序、未知时间最后，并沿用主题和标签筛选", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 

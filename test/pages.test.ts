@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { createRequestHandler, type ServerBuild } from "react-router";
 import { createServer } from "vite";
-import { seedJudgment, seedScreening, startTestServer, type TestServer } from "./helpers.ts";
+import { seedJudgment, seedScreening, setFirstSeenAt, startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "pages-test-token";
 
@@ -224,6 +224,109 @@ test("卡片显示百分制整数分数，未打分的条目不显示分数；�
   assert.ok(cappedCard, "封顶条目应渲染成卡片");
   const cappedCardText = cappedCard.replace(/<[^>]*>/g, "");
   assert.deepEqual(cappedCardText.match(/\d+ 分/g), ["100 分"], "超过 100 的原始分夹在 100");
+});
+
+test("列表按北京采集日期分组，时间栏显示采集时刻，卡片发布前缀；精选沿用日期分组并按分数降序", async (t) => {
+  const server = await startPagesServer(t);
+
+  // 权重固定成 1 / 0，门槛 50，让 50 分和 100 分条目都进精选，专门验证组内按分数排序。
+  const settings = await fetch(`${server.baseUrl}/api/admin/model-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scoreWeight: 1, freshnessWeight: 0, pickMinScore: 50 }),
+  });
+  assert.equal(settings.status, 200);
+
+  const topicResponse = await fetch(`${server.baseUrl}/api/admin/topics`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "分组主题" }),
+  });
+  assert.equal(topicResponse.status, 201);
+  const topic = (await topicResponse.json()) as { id: number };
+
+  const pushed = await fetch(`${server.baseUrl}/api/ingest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: "bilibili",
+      items: [
+        { title: "十四日采低分", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-11T00:00:00Z" },
+        { title: "十四日采高分", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-11-15T00:00:00Z" },
+        { title: "十三日采高分", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-20T00:00:00Z" },
+      ],
+    }),
+  });
+  assert.equal(pushed.status, 200);
+  const ingested = (await pushed.json()) as IngestResponse;
+  const [lowId, highId, previousDayId] = ingested.results.map((entry) => entry.id!);
+  assert.ok(lowId && highId && previousDayId);
+
+  // 低分条目发布时间更新，保证情报组内按发布时间、精选组内按排序分排出相反顺序。
+  seedScreening(server, lowId, { topicId: topic.id });
+  seedJudgment(server, lowId, topic.id, { fit: 2, actionable: 1 });
+  seedScreening(server, highId, { topicId: topic.id });
+  seedJudgment(server, highId, topic.id, { fit: 3, actionable: 3 });
+  seedScreening(server, previousDayId, { topicId: topic.id });
+  seedJudgment(server, previousDayId, topic.id, { fit: 3, actionable: 3 });
+
+  setFirstSeenAt(server, [
+    { id: lowId, firstSeenAt: "2026-12-13T16:30:00.000Z" }, // 北京 12-14 00:30
+    { id: highId, firstSeenAt: "2026-12-14T05:45:00.000Z" }, // 北京 12-14 13:45
+    { id: previousDayId, firstSeenAt: "2026-12-13T15:30:00.000Z" }, // 北京 12-13 23:30
+  ]);
+
+  const home = await fetch(`${server.baseUrl}/`);
+  assert.equal(home.status, 200);
+  const homeMarkup = renderedMarkup(await home.text());
+  const homeDay14 = homeMarkup.match(/<section aria-label="12月14日"[\s\S]*?<\/section>/)?.[0];
+  const homeDay13 = homeMarkup.match(/<section aria-label="12月13日"[\s\S]*?<\/section>/)?.[0];
+  assert.ok(homeDay14, "情报按采集日期切出 12 月 14 日分组");
+  assert.ok(homeDay13, "情报按采集日期切出 12 月 13 日分组");
+  const homeDay14Text = homeDay14.replace(/<[^>]*>/g, "");
+  assert.ok(homeDay14Text.includes("周一") && homeDay14Text.includes("12月14日"));
+  assert.ok(homeDay14Text.includes("2 条"), "日期标头显示该组条数");
+  assert.ok(homeDay14.includes("十四日采低分") && homeDay14.includes("十四日采高分"));
+  assert.ok(!homeDay14.includes("十三日采高分"), "不同采集日不混在同一组");
+  assert.ok(
+    homeDay14.indexOf("十四日采低分") < homeDay14.indexOf("十四日采高分"),
+    "同一采集日内按发布时间从新到旧",
+  );
+  assert.ok(
+    homeMarkup.indexOf('aria-label="12月14日"') < homeMarkup.indexOf('aria-label="12月13日"'),
+    "采集日期从新到旧",
+  );
+
+  const clockFor = (markup: string, firstSeenAt: string): string | undefined =>
+    markup.match(new RegExp(`<time dateTime="${firstSeenAt}" class="mono hidden[^"]*">([^<]+)</time>`))?.[1];
+  assert.equal(clockFor(homeMarkup, "2026-12-13T16:30:00.000Z"), "00:30", "左侧时间栏显示采集时刻");
+  assert.equal(clockFor(homeMarkup, "2026-12-14T05:45:00.000Z"), "13:45");
+
+  const lowCard = homeMarkup.split("<article").slice(1).find((card) => card.includes("十四日采低分"));
+  assert.ok(lowCard);
+  assert.ok(
+    lowCard.replace(/<[^>]*>/g, "").includes("发布 2026-12-11 08:00"),
+    "卡片 header 时间仍是发布时间并加「发布」",
+  );
+
+  const worth = await fetch(`${server.baseUrl}/worth`);
+  assert.equal(worth.status, 200);
+  const worthMarkup = renderedMarkup(await worth.text());
+  const worthDay14 = worthMarkup.match(/<section aria-label="12月14日"[\s\S]*?<\/section>/)?.[0];
+  assert.ok(worthDay14, "精选页也有采集日期标头");
+  assert.ok(worthDay14.includes("十四日采低分") && worthDay14.includes("十四日采高分"));
+  assert.ok(
+    worthDay14.indexOf("十四日采高分") < worthDay14.indexOf("十四日采低分"),
+    "精选同一天组内按排序分从高到低",
+  );
+  assert.ok(
+    worthMarkup.indexOf('aria-label="12月14日"') < worthMarkup.indexOf('aria-label="12月13日"'),
+    "精选也按采集日期从新到旧",
+  );
+  assert.ok(worthMarkup.replace(/<[^>]*>/g, "").includes("按采集日期分组，组内按排序分从高到低"));
+  assert.ok(worthMarkup.includes("分组主题"), "精选保留主题徽章");
+  assert.ok(worthMarkup.includes("留在精选") && worthMarkup.includes("离开精选，归入落选列表"));
+  assert.equal(clockFor(worthMarkup, "2026-12-14T05:45:00.000Z"), "13:45");
 });
 
 test("页面使用情报/精选/落选文案；精选门槛 75 进 74 不进、👍 留精选、👎 留落选，改门槛立即生效", async (t) => {

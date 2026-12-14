@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import type { ModelRunnerOptions } from "../src/server/model.ts";
-import { seedJudgment, seedScreening, startTestServer, withDb, type TestServer } from "./helpers.ts";
+import { seedJudgment, seedScreening, setFirstSeenAt, startTestServer, withDb, type TestServer } from "./helpers.ts";
 
 const TOKEN = "worth-test-token";
 const DAY_MS = 86_400_000;
@@ -73,6 +73,7 @@ function pushedId(pushed: JsonResult<{ results: { id: number | null }[] }>, inde
 interface FeedItemPayload {
   id: number;
   title: string;
+  firstSeenAt: string;
   feedback?: { verdict: "up" | "down"; reason: string | null } | null;
   topicId: number | null;
   topicName: string | null;
@@ -235,6 +236,61 @@ test("修改排序权重后精选的顺序立即变化", async (t) => {
     (await worth(server)).map((entry) => entry.title),
     ["高分老帖", "低分新帖"],
   );
+});
+
+test("精选按北京采集日期倒序分组，组内按排序分、发布时间和 id 排序", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicId = await createTopic(server, "主题");
+  const tagId = await createTag(server, topicId, "标签");
+  const configured = await putSettings(server, { scoreWeight: 1, freshnessWeight: 0, pickMinScore: 50 });
+  assert.equal(configured.status, 200);
+
+  const pushed = await push(server, "bilibili", [
+    item({ title: "前一天采集", publishedAt: "2026-12-20T00:00:00Z", tagIds: [tagId] }),
+    item({ title: "当天低分", publishedAt: "2026-12-20T00:00:00Z", tagIds: [tagId] }),
+    item({ title: "当天高分旧发布", publishedAt: "2026-12-01T00:00:00Z", tagIds: [tagId] }),
+    item({ title: "当天高分新发布", publishedAt: "2026-12-05T00:00:00Z", tagIds: [tagId] }),
+    item({ title: "当天高分未知发布", tagIds: [tagId] }),
+    item({ title: "同日同时先推", publishedAt: "2026-12-05T00:00:00Z", tagIds: [tagId] }),
+    item({ title: "同日同时后推", publishedAt: "2026-12-05T00:00:00Z", tagIds: [tagId] }),
+  ]);
+  const ids = [0, 1, 2, 3, 4, 5, 6].map((index) => pushedId(pushed, index));
+  for (const [index, id] of ids.entries()) {
+    seedScreening(server, id, { topicId });
+    const low = index === 1;
+    seedJudgment(server, id, topicId, low ? { fit: 2, actionable: 1 } : { fit: 3, actionable: 3 });
+  }
+  const seenAt = [
+    "2026-12-13T15:30:00.000Z", // 北京 12-13 23:30
+    "2026-12-13T16:30:00.000Z", // 以下均为北京 12-14
+    "2026-12-14T01:00:00.000Z",
+    "2026-12-14T02:00:00.000Z",
+    "2026-12-14T03:00:00.000Z",
+    "2026-12-14T04:00:00.000Z",
+    "2026-12-14T05:00:00.000Z",
+  ];
+  setFirstSeenAt(
+    server,
+    ids.map((id, index) => ({ id, firstSeenAt: seenAt[index]! })),
+  );
+
+  const items = await worth(server);
+  assert.deepEqual(
+    items.map((entry) => entry.title),
+    [
+      "同日同时后推",
+      "同日同时先推",
+      "当天高分新发布",
+      "当天高分旧发布",
+      "当天高分未知发布",
+      "当天低分",
+      "前一天采集",
+    ],
+  );
+  assert.equal(items[0]!.firstSeenAt, "2026-12-14T05:00:00.000Z");
+  assert.equal(items.at(-1)!.firstSeenAt, "2026-12-13T15:30:00.000Z");
 });
 
 test("排序分公式、同分按发布时间和 id、未知时间按入库时间", async (t) => {
