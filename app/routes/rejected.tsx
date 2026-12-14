@@ -11,7 +11,7 @@ import {
   type RejectionReason,
 } from "../../src/server/feed.ts";
 import { saveFeedbackSubmission } from "../../src/server/feedback.ts";
-import { DayList, FilterPill } from "../components/feed/Feed";
+import { DayList, FilterPill, TagFilterRow } from "../components/feed/Feed";
 import { FeedbackForm } from "../components/feed/FeedbackForm";
 import { PhoneBar } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
@@ -28,6 +28,8 @@ export const meta: MetaFunction = () => [
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
   // 页面容错：筛选参数不合法时按未筛选处理，避免一条坏链接把页面变成 500。
+  const topicIdParam = Number(url.searchParams.get("topicId"));
+  const topicId = Number.isInteger(topicIdParam) && topicIdParam > 0 ? topicIdParam : null;
   const tagIdParam = Number(url.searchParams.get("tagId"));
   const tagId = Number.isInteger(tagIdParam) && tagIdParam > 0 ? tagIdParam : null;
   const parsedReason = parseEnumParam(url.searchParams.get("reason") ?? undefined, REJECTION_REASONS);
@@ -35,10 +37,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const reason = parsedReason.ok ? parsedReason.value : null;
   const source = parsedSource.ok ? parsedSource.value : null;
   return {
+    topicId,
     tagId,
     reason,
     source,
-    items: readRejectedFeed(getDatabase(), { topicId: null, tagId, reason, source }),
+    items: readRejectedFeed(getDatabase(), { topicId, tagId, reason, source }),
   };
 }
 
@@ -57,14 +60,16 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 interface HrefFilter {
+  topicId: number | null;
   reason: RejectionReason | null;
   source: ItemSource | null;
   tagId: number | null;
 }
 
-/** 每个筛选链接都带上另外两组条件，点一个不会把别的筛选清掉。 */
+/** 每个筛选链接都带上其它条件，点一个不会把别的筛选清掉。 */
 function rejectedHref(filter: HrefFilter): string {
   const params = new URLSearchParams();
+  if (filter.topicId !== null) params.set("topicId", String(filter.topicId));
   if (filter.reason !== null) params.set("reason", filter.reason);
   if (filter.source !== null) params.set("source", filter.source);
   if (filter.tagId !== null) params.set("tagId", String(filter.tagId));
@@ -82,11 +87,10 @@ function FilterRow({ label, children }: { label: string; children: ReactNode }) 
 }
 
 export default function Rejected() {
-  const { items, reason, source, tagId } = useLoaderData<typeof loader>();
+  const { items, topicId, reason, source, tagId } = useLoaderData<typeof loader>();
   const topics = useRouteLoaderData<typeof rootLoader>("root")?.topics ?? [];
-  const filtered = reason !== null || source !== null || tagId !== null;
-  const href = (patch: Partial<HrefFilter>): string => rejectedHref({ reason, source, tagId, ...patch });
-  const tags = topics.flatMap((topic) => topic.tags.map((tag) => ({ ...tag, topicName: topic.name })));
+  const filtered = topicId !== null || reason !== null || source !== null || tagId !== null;
+  const href = (patch: Partial<HrefFilter>): string => rejectedHref({ topicId, reason, source, tagId, ...patch });
 
   return (
     <div className="pb-6">
@@ -133,16 +137,12 @@ export default function Rejected() {
             </FilterPill>
           ))}
         </FilterRow>
-        <FilterRow label="标签">
-          <FilterPill to={href({ tagId: null })} active={tagId === null}>
-            全部标签
-          </FilterPill>
-          {tags.map((tag) => (
-            <FilterPill key={tag.id} to={href({ tagId: tag.id })} active={tagId === tag.id}>
-              {tag.topicName} · {tag.name}
-            </FilterPill>
-          ))}
-        </FilterRow>
+        <TagFilterRow
+          topics={topics}
+          topicId={topicId}
+          tagId={tagId}
+          href={(nextTopicId, nextTagId) => href({ topicId: nextTopicId, tagId: nextTagId })}
+        />
       </div>
 
       {items.length === 0 ? (

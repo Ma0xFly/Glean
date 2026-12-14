@@ -70,6 +70,24 @@ function useTopicParam(): string | null {
   return new URLSearchParams(search).get("topicId");
 }
 
+/** 侧栏主题入口只改 topicId；落选页的 reason/source 是同一页的其它收窄条件，切主题时保留。 */
+const LIST_PATHS = { "/": true, "/worth": true, "/rejected": true } as const;
+
+function topicHref(pathname: string, search: string, topicId: number | null): string {
+  const base = pathname in LIST_PATHS ? pathname : "/";
+  const params = new URLSearchParams();
+  if (base === "/rejected") {
+    const current = new URLSearchParams(search);
+    for (const key of ["reason", "source"]) {
+      const value = current.get(key);
+      if (value !== null && value !== "") params.set(key, value);
+    }
+  }
+  if (topicId !== null) params.set("topicId", String(topicId));
+  const query = params.toString();
+  return query ? `${base}?${query}` : base;
+}
+
 function SidebarLink({ entry }: { entry: NavEntry }) {
   const Icon = entry.icon;
   return (
@@ -87,9 +105,11 @@ function SidebarLink({ entry }: { entry: NavEntry }) {
 }
 
 function Sidebar({ topics }: { topics: FeedTopic[] }) {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const topicId = useTopicParam();
-  const onFeed = pathname === "/";
+  // 主题筛选只在三个列表页有意义；详情、手动添加等页面点主题回到情报页。
+  const onListPage = pathname in LIST_PATHS;
+  const allTopics = onListPage && topicId === null;
 
   return (
     <aside className="sticky top-0 hidden h-dvh w-[184px] shrink-0 flex-col border-r border-line bg-surface/40 px-3 pb-3.5 pt-6 lg:flex">
@@ -108,16 +128,20 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
         <div>
           <div className="px-2.5 pb-1 pt-4 text-[11px] text-ink-4">主题</div>
           <div className="flex flex-col gap-0.5">
-            <Link to="/" aria-current={onFeed && topicId === null ? "page" : undefined} className={navItemClass(onFeed && topicId === null)}>
-              <span className={`size-1.5 shrink-0 rounded-full ${onFeed && topicId === null ? "bg-accent" : "bg-line-strong"}`} aria-hidden="true" />
+            <Link
+              to={topicHref(pathname, search, null)}
+              aria-current={allTopics ? "page" : undefined}
+              className={navItemClass(allTopics)}
+            >
+              <span className={`size-1.5 shrink-0 rounded-full ${allTopics ? "bg-accent" : "bg-line-strong"}`} aria-hidden="true" />
               <span className="min-w-0 truncate">全部</span>
             </Link>
             {topics.map((topic) => {
-              const active = onFeed && topicId === String(topic.id);
+              const active = onListPage && topicId === String(topic.id);
               return (
                 <Link
                   key={topic.id}
-                  to={`/?topicId=${topic.id}`}
+                  to={topicHref(pathname, search, topic.id)}
                   aria-current={active ? "page" : undefined}
                   className={navItemClass(active)}
                 >

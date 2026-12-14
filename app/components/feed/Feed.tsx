@@ -1,7 +1,7 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Link } from "react-router";
 import type { FeedItem, FeedTopic } from "../../../src/server/feed.ts";
-import { IconCheck, IconClose } from "../icons";
+import { IconCheck, IconChevronRight, IconClose } from "../icons";
 import {
   Engagement,
   ItemTags,
@@ -213,11 +213,69 @@ export function FilterPill({ to, active, children }: { to: string; active: boole
   );
 }
 
-function tagGroups(topics: FeedTopic[], topicId: number | null): FeedTopic[] {
-  return topicId === null ? topics : topics.filter((topic) => topic.id === topicId);
+/**
+ * 标签按主题分组：未选主题时每组标题加标签，选中主题后只留这一组。
+ * href 由页面传入，情报/精选保留当前页，落选页还要带上原因和信源。
+ */
+export function TagFilterRow({
+  label = "标签",
+  topics,
+  topicId,
+  tagId,
+  href,
+}: {
+  label?: string;
+  topics: FeedTopic[];
+  topicId: number | null;
+  tagId: number | null;
+  href: (topicId: number | null, tagId: number | null) => string;
+}) {
+  const selected = topicId === null ? null : topics.find((topic) => topic.id === topicId) ?? null;
+  const groups = topics.filter((topic) => topic.tags.length > 0);
+  return (
+    <div role="group" aria-label="标签筛选" className="flex items-start gap-2 py-1">
+      <span className="shrink-0 pr-1 pt-[7px] text-[12px] text-ink-4">{label}</span>
+      {topicId !== null ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <FilterPill to={href(topicId, null)} active={tagId === null}>
+            全部标签
+          </FilterPill>
+          {(selected?.tags ?? []).map((tag) => (
+            <FilterPill key={tag.id} to={href(topicId, tag.id)} active={tagId === tag.id}>
+              {tag.name}
+            </FilterPill>
+          ))}
+          {selected === null || selected.tags.length === 0 ? (
+            <span className="py-[5px] text-[12.5px] text-ink-4">这个主题还没有标签</span>
+          ) : null}
+        </div>
+      ) : (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
+          {groups.map((topic) => (
+            <div
+              key={topic.id}
+              role="group"
+              aria-label={`${topic.name} 标签`}
+              className="flex min-w-0 flex-wrap items-center gap-1.5"
+            >
+              <span className="shrink-0 pr-0.5 text-[12px] text-ink-4">{topic.name}</span>
+              {topic.tags.map((tag) => (
+                <FilterPill key={tag.id} to={href(topic.id, tag.id)} active={tagId === tag.id}>
+                  {tag.name}
+                </FilterPill>
+              ))}
+            </div>
+          ))}
+          {groups.length === 0 ? (
+            <span className="py-[5px] text-[12.5px] text-ink-4">还没有标签</span>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
 }
 
-/** 桌面端的一行筛选：主题和标签都在一行里横向滚动。 */
+/** 桌面端只放标签；主题入口在左侧栏，避免顶部再重复一排主题胶囊。 */
 export function FeedFilters({
   topics,
   topicId,
@@ -229,37 +287,13 @@ export function FeedFilters({
   tagId: number | null;
   basePath?: string;
 }) {
-  const filtered = topicId !== null || tagId !== null;
   return (
-    <div className="scrollbar-none flex items-center gap-1.5 overflow-x-auto pb-1 pt-1">
-      <span className="shrink-0 pr-1 text-[12px] text-ink-4">主题</span>
-      <FilterPill to={feedHref(null, null, basePath)} active={!filtered}>
-        全部
-      </FilterPill>
-      {topics.map((topic) => (
-        <FilterPill key={topic.id} to={feedHref(topic.id, null, basePath)} active={topicId === topic.id}>
-          {topic.name}
-        </FilterPill>
-      ))}
-
-      <span className="mx-1.5 h-4 w-px shrink-0 bg-line" aria-hidden="true" />
-
-      <span className="shrink-0 pr-1 text-[12px] text-ink-4">标签</span>
-      <FilterPill to={feedHref(topicId, null, basePath)} active={false}>
-        全部标签
-      </FilterPill>
-      {tagGroups(topics, topicId).flatMap((topic) =>
-        topic.tags.map((tag) => (
-          <FilterPill
-            key={tag.id}
-            to={feedHref(topic.id, tag.id, basePath)}
-            active={tagId === tag.id}
-          >
-            {topicId === null ? `${topic.name} · ${tag.name}` : tag.name}
-          </FilterPill>
-        )),
-      )}
-    </div>
+    <TagFilterRow
+      topics={topics}
+      topicId={topicId}
+      tagId={tagId}
+      href={(nextTopicId, nextTagId) => feedHref(nextTopicId, nextTagId, basePath)}
+    />
   );
 }
 
@@ -309,15 +343,17 @@ function SheetChoice({
   to,
   active,
   onClose,
+  itemRef,
   children,
 }: {
   to: string;
   active: boolean;
   onClose: () => void;
+  itemRef?: Ref<HTMLLIElement>;
   children: ReactNode;
 }) {
   return (
-    <li>
+    <li ref={itemRef}>
       <Link
         to={to}
         onClick={onClose}
@@ -333,7 +369,135 @@ function SheetChoice({
   );
 }
 
-/** 手机端的筛选面板：主题和标签各一组，选中即应用并关闭。 */
+function SheetTopicGroup({
+  topic,
+  topicId,
+  tagId,
+  basePath,
+  expanded,
+  rowRef,
+  selectedTagRef,
+  onToggle,
+  onClose,
+}: {
+  topic: FeedTopic;
+  topicId: number | null;
+  tagId: number | null;
+  basePath: string;
+  expanded: boolean;
+  rowRef?: Ref<HTMLLIElement>;
+  selectedTagRef: Ref<HTMLLIElement>;
+  onToggle: () => void;
+  onClose: () => void;
+}) {
+  const active = topicId === topic.id;
+  return (
+    <li ref={rowRef}>
+      <div className={`flex items-center rounded-tile ${active ? "bg-accent-soft" : ""}`}>
+        <Link
+          to={feedHref(topic.id, null, basePath)}
+          onClick={onClose}
+          aria-current={active ? "true" : undefined}
+          className={`flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 pl-3 pr-2 text-[14px] ${
+            active ? "font-medium text-accent" : "text-ink-2"
+          }`}
+        >
+          <h3 className="min-w-0 truncate">{topic.name}</h3>
+          {active ? <IconCheck size={15} /> : null}
+        </Link>
+        <button
+          type="button"
+          aria-label={`${expanded ? "收起" : "展开"} ${topic.name} 的标签`}
+          aria-expanded={expanded}
+          onClick={onToggle}
+          className="grid size-11 shrink-0 place-items-center rounded-tile text-ink-3 active:bg-bg-sunk"
+        >
+          <IconChevronRight size={16} className={`transition-transform ${expanded ? "rotate-90" : ""}`} />
+        </button>
+      </div>
+      {expanded ? (
+        <ul className="pb-1 pl-3">
+          <SheetChoice to={feedHref(topic.id, null, basePath)} active={active && tagId === null} onClose={onClose}>
+            全部标签
+          </SheetChoice>
+          {topic.tags.map((tag) => (
+            <SheetChoice
+              key={tag.id}
+              to={feedHref(topic.id, tag.id, basePath)}
+              active={tagId === tag.id}
+              onClose={onClose}
+              itemRef={tagId === tag.id ? selectedTagRef : undefined}
+            >
+              {tag.name}
+            </SheetChoice>
+          ))}
+          {topic.tags.length === 0 ? (
+            <li className="px-3 py-2.5 text-[12.5px] text-ink-4">这个主题还没有标签</li>
+          ) : null}
+        </ul>
+      ) : null}
+    </li>
+  );
+}
+
+/** 面板主体只在打开时挂载，默认展开当前主题，并把选中项滚进可视区。 */
+function SheetBody({
+  topics,
+  topicId,
+  tagId,
+  basePath,
+  onClose,
+}: {
+  topics: FeedTopic[];
+  topicId: number | null;
+  tagId: number | null;
+  basePath: string;
+  onClose: () => void;
+}) {
+  const [expanded, setExpanded] = useState<number | null>(topicId);
+  const selectedRef = useRef<HTMLLIElement>(null);
+  const selectedTagTopicId =
+    tagId === null ? null : topics.find((topic) => topic.tags.some((tag) => tag.id === tagId))?.id ?? null;
+
+  useEffect(() => {
+    selectedRef.current?.scrollIntoView({ block: "nearest" });
+  }, []);
+
+  return (
+    <div className="px-4 pt-2">
+      <ul className="divide-y divide-line-soft">
+        <SheetChoice
+          to={feedHref(null, null, basePath)}
+          active={topicId === null && tagId === null}
+          onClose={onClose}
+          itemRef={topicId === null && tagId === null ? selectedRef : undefined}
+        >
+          全部
+        </SheetChoice>
+        {topics.map((topic) => {
+          const groupSelected = topicId === null ? topic.id === selectedTagTopicId : topic.id === topicId;
+          return (
+            <SheetTopicGroup
+              key={topic.id}
+              topic={topic}
+              topicId={topicId}
+              tagId={tagId}
+              basePath={basePath}
+              expanded={expanded === topic.id}
+              rowRef={groupSelected && (tagId === null || topicId === null) ? selectedRef : undefined}
+              selectedTagRef={selectedRef}
+              onToggle={() => setExpanded((current) => (current === topic.id ? null : topic.id))}
+              onClose={onClose}
+            />
+          );
+        })}
+      </ul>
+      {topics.length === 0 ? <p className="px-3 py-4 text-[13px] text-ink-4">还没有主题和标签。</p> : null}
+    </div>
+  );
+}
+
+/** 手机端的筛选面板：顶部清空，主题分组可展开，组内是全部标签和该主题标签。 */
 export function FeedFilterSheet({
   open,
   onClose,
@@ -376,35 +540,7 @@ export function FeedFilterSheet({
           </button>
         </div>
 
-        <section className="px-4 pt-3">
-          <h3 className="pb-1 text-[12px] font-medium text-ink-4">主题</h3>
-          <ul className="divide-y divide-line-soft">
-            <SheetChoice to={feedHref(null, null, basePath)} active={topicId === null && tagId === null} onClose={onClose}>
-              全部
-            </SheetChoice>
-            {topics.map((topic) => (
-              <SheetChoice key={topic.id} to={feedHref(topic.id, null, basePath)} active={topicId === topic.id} onClose={onClose}>
-                {topic.name}
-              </SheetChoice>
-            ))}
-          </ul>
-        </section>
-
-        <section className="px-4 pt-4">
-          <h3 className="pb-1 text-[12px] font-medium text-ink-4">标签</h3>
-          <ul className="divide-y divide-line-soft">
-            <SheetChoice to={feedHref(topicId, null, basePath)} active={tagId === null} onClose={onClose}>
-              全部标签
-            </SheetChoice>
-            {tagGroups(topics, topicId).flatMap((topic) =>
-              topic.tags.map((tag) => (
-                <SheetChoice key={tag.id} to={feedHref(topic.id, tag.id, basePath)} active={tagId === tag.id} onClose={onClose}>
-                  {topicId === null ? `${topic.name} · ${tag.name}` : tag.name}
-                </SheetChoice>
-              )),
-            )}
-          </ul>
-        </section>
+        <SheetBody topics={topics} topicId={topicId} tagId={tagId} basePath={basePath} onClose={onClose} />
       </div>
     </div>
   );
