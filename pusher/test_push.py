@@ -1728,7 +1728,9 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(self.server.config_requests[-1], "Bearer env-token")
         self.assertEqual(self.server.failure_requests, [])
 
-        # 5) 不显式给 env_file 时仓库根的 .env 不参与：就算它写了令牌也报缺令牌。
+        # 5) 不显式给 env_file 时，脚本读的是 run_pusher 默认指向的那个不存在的文件：
+        #    测试自己的 .env 里写了令牌也不参与，照旧报缺令牌。
+        #    「仓库根 .env 不参与」不在这个用例里证明，由验收时在检出根放一份假 .env 再跑一遍来证明。
         env_file.write_text('INGEST_TOKEN="dotenv-token"\n', encoding="utf-8")
         completed = self.run_pusher(script=script, token=None)
         self.assertEqual(completed.returncode, 1)
