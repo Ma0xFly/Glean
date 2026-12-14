@@ -184,7 +184,8 @@ function FeedbackPanel({ item }: { item: FeedItemDetail }) {
             : "没有写原因。"
           : "点 👍 进入「值得读」，点 👎 归入落选列表；原因可以不填。"}
       </p>
-      <Form method="post" className="mt-3 flex flex-wrap items-center gap-2">
+      {/* preventScrollReset：提交后重定向回本页，但页面要停在原位置，不要被 ScrollRestoration 拉回顶部。 */}
+      <Form method="post" preventScrollReset className="mt-3 flex flex-wrap items-center gap-2">
         <input
           type="text"
           name="reason"

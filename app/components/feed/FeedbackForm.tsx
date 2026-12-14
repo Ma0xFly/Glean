@@ -24,7 +24,12 @@ export function FeedbackForm({
       <summary className="ml-auto flex w-fit cursor-pointer list-none items-center rounded-full px-2 py-1 text-[12px] text-ink-4 transition-colors hover:bg-bg-sunk hover:text-ink-2 [&::-webkit-details-marker]:hidden">
         反馈
       </summary>
-      <Form method="post" className="mt-2 flex flex-wrap items-center gap-2 rounded-tile bg-bg-sunk/50 p-2 ring-1 ring-line-soft">
+      {/* preventScrollReset：提交后当前路由重新渲染，不要让 ScrollRestoration 把页面拉回顶部。 */}
+      <Form
+        method="post"
+        preventScrollReset
+        className="mt-2 flex flex-wrap items-center gap-2 rounded-tile bg-bg-sunk/50 p-2 ring-1 ring-line-soft"
+      >
         <input type="hidden" name="itemId" value={itemId} />
         <input
           type="text"
