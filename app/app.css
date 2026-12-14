@@ -216,6 +216,14 @@
     scrollbar-width: thin;
     scrollbar-color: var(--line-strong) transparent;
   }
+  /* 折叠箭头跟着自己那一层 details 转。只用 group 会受嵌套 details 影响：
+     外层打开时内层的箭头也会一起转，这里用直接子级 summary 限定。 */
+  .details-chevron {
+    transition: transform 150ms var(--ease-out-quart);
+  }
+  details[open] > summary .details-chevron {
+    transform: rotate(90deg);
+  }
 }
 
 /* 卡片和「井」做成 utility，带变体也能用（比如桌面是卡片、手机是普通行）。 */

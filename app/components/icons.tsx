@@ -55,6 +55,14 @@ export function IconChevronLeft(props: Props) {
   );
 }
 
+export function IconChevronRight(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M9.5 6.5 15 12l-5.5 5.5" />
+    </Svg>
+  );
+}
+
 export function IconList(props: Props) {
   return (
     <Svg {...props}>
