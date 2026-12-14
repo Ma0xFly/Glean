@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { createRequestHandler, type ServerBuild } from "react-router";
 import { createServer } from "vite";
-import { startTestServer } from "./helpers.ts";
+import { seedJudgment, seedScreening, startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "pages-test-token";
 
@@ -17,7 +17,8 @@ function renderedMarkup(html: string): string {
   return html.replace(/<script[\s\S]*?<\/script>/g, "");
 }
 
-test("卡片标题是原文外链、整卡可点进详情并显示推荐理由；详情页不再显示全文和字幕", async (t) => {
+/** 启动带 SSR 页面路由的测试服务，并把页面 loader 的数据库指到临时库。 */
+async function startPagesServer(t: TestContext): Promise<TestServer> {
   const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "silent" });
   t.after(() => vite.close());
   const build = (await vite.ssrLoadModule("virtual:react-router/server-build")) as ServerBuild;
@@ -32,6 +33,11 @@ test("卡片标题是原文外链、整卡可点进详情并显示推荐理由�
     if (previousDatabasePath === undefined) delete process.env.DATABASE_PATH;
     else process.env.DATABASE_PATH = previousDatabasePath;
   });
+  return server;
+}
+
+test("卡片标题是原文外链、整卡可点进详情并显示推荐理由；详情页不再显示全文和字幕", async (t) => {
+  const server = await startPagesServer(t);
 
   const url = `https://example.com/${randomUUID()}`;
   const pushed = await fetch(`${server.baseUrl}/api/ingest`, {
@@ -101,4 +107,121 @@ test("卡片标题是原文外链、整卡可点进详情并显示推荐理由�
   assert.equal(api.status, 200);
   const apiBody = (await api.json()) as { item: { recommendation: string | null } };
   assert.equal(apiBody.item.recommendation, "中文推荐理由");
+});
+
+test("卡片显示百分制整数分数，未打分的条目不显示分数；详情页用百分制排序分", async (t) => {
+  const server = await startPagesServer(t);
+
+  // 权重固定成 1 / 0，让排序分只取决于 0–3 的原始分，断言不依赖当前日期。
+  const settings = await fetch(`${server.baseUrl}/api/admin/model-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scoreWeight: 1, freshnessWeight: 0 }),
+  });
+  assert.equal(settings.status, 200);
+
+  const topicResponse = await fetch(`${server.baseUrl}/api/admin/topics`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "页面主题" }),
+  });
+  assert.equal(topicResponse.status, 201);
+  const topic = (await topicResponse.json()) as { id: number };
+
+  const pushed = await fetch(`${server.baseUrl}/api/ingest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: "bilibili",
+      items: [
+        { title: "有分数条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-06-01T00:00:00Z" },
+        { title: "无分数条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-06-02T00:00:00Z" },
+        { title: "零分落选条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-06-03T00:00:00Z" },
+      ],
+    }),
+  });
+  assert.equal(pushed.status, 200);
+  const ingested = (await pushed.json()) as IngestResponse;
+  const scoredId = ingested.results[0]!.id!;
+  const unscoredId = ingested.results[1]!.id!;
+  const zeroId = ingested.results[2]!.id!;
+  assert.ok(scoredId && unscoredId && zeroId);
+
+  // 有判断：贴合兴趣 2 + 可照做 1 = 3，占满分 6 的一半；打分权重 100% → 0.5 → 50 分。
+  // 零分条目同样有判断，只是两项都是 0，未达标后进入落选列表。
+  seedScreening(server, scoredId, { topicId: topic.id });
+  seedJudgment(server, scoredId, topic.id, { fit: 2, actionable: 1 });
+  seedScreening(server, zeroId, { topicId: topic.id });
+  seedJudgment(server, zeroId, topic.id, { fit: 0, actionable: 0 });
+
+  const home = await fetch(`${server.baseUrl}/`);
+  assert.equal(home.status, 200);
+  const homeMarkup = renderedMarkup(await home.text());
+  const cards = homeMarkup.split("<article").slice(1);
+  const scoredCard = cards.find((card) => card.includes("有分数条目"));
+  const unscoredCard = cards.find((card) => card.includes("无分数条目"));
+  assert.ok(scoredCard, "有分数的条目应渲染成卡片");
+  assert.ok(unscoredCard, "无分数的条目应渲染成卡片");
+  const scoredCardText = scoredCard.replace(/<[^>]*>/g, "");
+  const unscoredCardText = unscoredCard.replace(/<[^>]*>/g, "");
+  assert.ok(scoredCardText.includes("50 分"), "卡片显示百分制整数分数");
+  assert.ok(!/\d+ 分/.test(unscoredCardText), "没有打分的条目卡片不显示分数");
+
+  const worth = await fetch(`${server.baseUrl}/worth`);
+  assert.equal(worth.status, 200);
+  const worthText = renderedMarkup(await worth.text()).replace(/<[^>]*>/g, "");
+  assert.ok(worthText.includes("50 分"));
+  assert.ok(!/分\s*0\.\d+/.test(worthText), "值得读不再保留两位小数的旧分数徽章");
+
+  const rejected = await fetch(`${server.baseUrl}/rejected`);
+  assert.equal(rejected.status, 200);
+  const rejectedMarkup = renderedMarkup(await rejected.text());
+  const rejectedCard = rejectedMarkup.split("<article").slice(1).find((card) => card.includes("零分落选条目"));
+  assert.ok(rejectedCard, "零分落选条目应渲染成卡片");
+  const rejectedCardText = rejectedCard.replace(/<[^>]*>/g, "");
+  assert.ok(rejectedCardText.includes("0 分"), "有判断的 0 分仍显示，和没有打分的卡片区分开");
+
+  const detail = await fetch(`${server.baseUrl}/items/${scoredId}`);
+  assert.equal(detail.status, 200);
+  const detailText = renderedMarkup(await detail.text()).replace(/<[^>]*>/g, "");
+  assert.ok(detailText.includes("排序分 50 / 100"), "详情页按同一口径显示百分制排序分");
+  assert.ok(!/排序分[^。]*\d+\.\d{4}/.test(detailText), "详情页不再出现四位小数排序分");
+
+  const unscoredDetail = await fetch(`${server.baseUrl}/items/${unscoredId}`);
+  assert.equal(unscoredDetail.status, 200);
+  const unscoredDetailText = renderedMarkup(await unscoredDetail.text()).replace(/<[^>]*>/g, "");
+  assert.ok(unscoredDetailText.includes("还没有打分"));
+  assert.ok(!unscoredDetailText.includes("排序分"), "未打分的详情页不显示 0 分");
+
+  // 发布时间在未来会让新鲜度项大于 1；卡片分数仍夹在 0–100。
+  const cappedSettings = await fetch(`${server.baseUrl}/api/admin/model-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scoreWeight: 0, freshnessWeight: 1 }),
+  });
+  assert.equal(cappedSettings.status, 200);
+  const future = new Date(Date.now() + 7 * 86_400_000).toISOString();
+  const futurePushed = await fetch(`${server.baseUrl}/api/ingest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: "bilibili",
+      items: [{ title: "封顶条目", url: `https://example.com/${randomUUID()}`, publishedAt: future }],
+    }),
+  });
+  assert.equal(futurePushed.status, 200);
+  const futureIngested = (await futurePushed.json()) as IngestResponse;
+  const futureId = futureIngested.results[0]!.id!;
+  assert.ok(futureId);
+  seedScreening(server, futureId, { topicId: topic.id });
+  seedJudgment(server, futureId, topic.id, { fit: 3, actionable: 3 });
+  const homeAfter = await fetch(`${server.baseUrl}/`);
+  assert.equal(homeAfter.status, 200);
+  const cappedCard = renderedMarkup(await homeAfter.text())
+    .split("<article")
+    .slice(1)
+    .find((card) => card.includes("封顶条目"));
+  assert.ok(cappedCard, "封顶条目应渲染成卡片");
+  const cappedCardText = cappedCard.replace(/<[^>]*>/g, "");
+  assert.deepEqual(cappedCardText.match(/\d+ 分/g), ["100 分"], "超过 100 的原始分夹在 100");
 });

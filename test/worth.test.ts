@@ -2,10 +2,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import type { ModelRunnerOptions } from "../src/server/model.ts";
-import { startTestServer, type TestServer } from "./helpers.ts";
+import { seedJudgment, seedScreening, startTestServer, withDb, type TestServer } from "./helpers.ts";
 
 const TOKEN = "worth-test-token";
 const DAY_MS = 86_400_000;
@@ -77,7 +76,7 @@ interface FeedItemPayload {
   feedback?: { verdict: "up" | "down"; reason: string | null } | null;
   topicId: number | null;
   topicName: string | null;
-  score: number;
+  score: number | null;
   rejectionReason?: string;
   rejectionDetail?: string | null;
   modelRejected?: boolean;
@@ -139,62 +138,6 @@ async function feedback(server: TestServer, itemId: number, verdict: "up" | "dow
     body: JSON.stringify({ verdict }),
   });
   assert.equal(response.status, 200);
-}
-
-function withDb<T>(server: TestServer, work: (db: DatabaseSync) => T): T {
-  const db = new DatabaseSync(server.dbPath);
-  try {
-    db.exec("PRAGMA busy_timeout = 5000");
-    return work(db);
-  } finally {
-    db.close();
-  }
-}
-
-interface SeededScreening {
-  isAd?: number;
-  actionable?: number;
-  topicId: number | null;
-}
-
-/** 直接造模型结论，用来测“读取时按当前设置解释”，不经过 runner。 */
-function seedScreening(server: TestServer, itemId: number, screening: SeededScreening): void {
-  withDb(server, (db) => {
-    const row = db.prepare("SELECT content_hash FROM items WHERE id = ?").get(itemId) as { content_hash: string };
-    const probabilities =
-      screening.topicId === null ? { none: 1 } : { [`topic:${screening.topicId}`]: 0.9, none: 0.1 };
-    db.prepare(
-      `INSERT INTO model_screenings
-         (item_id, content_hash, is_ad, has_actionable_steps, topic_id, topic_probabilities,
-          topic_confidence, prompt_version, interest_profiles_version, model)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'seeded', 'screening-test')`,
-    ).run(
-      itemId,
-      row.content_hash,
-      screening.isAd ?? 0.1,
-      screening.actionable ?? 0.8,
-      screening.topicId,
-      JSON.stringify(probabilities),
-      0.8,
-    );
-  });
-}
-
-function seedJudgment(
-  server: TestServer,
-  itemId: number,
-  topicId: number,
-  scores: { fit?: number; actionable?: number } = {},
-): void {
-  withDb(server, (db) => {
-    const row = db.prepare("SELECT content_hash FROM items WHERE id = ?").get(itemId) as { content_hash: string };
-    db.prepare(
-      `INSERT INTO model_judgments
-         (item_id, topic_id, content_hash, interest_fit, actionability, is_ad, reason, highlights,
-          prompt_version, interest_profile_version, model)
-       VALUES (?, ?, ?, ?, ?, 0, '测试理由', '测试要点', 1, 0, 'scoring-test')`,
-    ).run(itemId, topicId, row.content_hash, scores.fit ?? 2, scores.actionable ?? 1);
-  });
 }
 
 test("修改达标线后值得读和落选立即变化，不需要重判", async (t) => {
@@ -318,6 +261,7 @@ test("排序分公式、同分按发布时间和 id、未知时间按入库时�
   const items = await worth(server);
   const seven = items.find((entry) => entry.id === sevenDays)!;
   const expected = 0.7 * (3 / 6) + 0.3 * Math.exp(-7 / 14);
+  assert.ok(seven.score !== null);
   assert.ok(Math.abs(seven.score - expected) < 1e-6, `score=${seven.score}, expected=${expected}`);
 
   const tied = items.filter((entry) => entry.id === tieOld || entry.id === tieNew);
@@ -329,6 +273,7 @@ test("排序分公式、同分按发布时间和 id、未知时间按入库时�
 
   // 未知发布时间的新鲜度按入库时间，远高于一年前的帖子；同分时新版在前。
   const unknownEntry = items.find((entry) => entry.id === unknown)!;
+  assert.ok(unknownEntry.score !== null && tied[0]!.score !== null);
   assert.ok(unknownEntry.score > tied[0]!.score);
   assert.equal(items[0]!.id, unknown);
 });
@@ -528,12 +473,12 @@ test("详情返回初筛三项、评分、理由、要点、当前阈值和 scor
   assert.equal(body.judgment?.reason, "测试理由");
   assert.equal(body.judgment?.highlights, "测试要点");
   assert.deepEqual(body.threshold, { isAdMax: 0.5, fitMin: 2, actionableMin: 1, passed: true });
-  assert.ok(body.score > 0 && body.score <= 1);
+  assert.ok(body.score !== null && body.score > 0 && body.score <= 1);
   assert.equal(body.topicId, topicId);
   assert.equal(body.topicName, "主题");
 });
 
-test("值得读包含 👍 但没判断的条目（score=0），不包含 👎", async (t) => {
+test("值得读包含 👍 但没判断的条目（无分数），不包含 👎", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
@@ -557,9 +502,9 @@ test("值得读包含 👍 但没判断的条目（score=0），不包含 👎",
     items.map((entry) => entry.title),
     ["达标的没有反馈", "只点了赞"],
   );
-  assert.equal(items[0]!.score > 0, true);
+  assert.equal(items[0]!.score !== null && items[0]!.score > 0, true);
   assert.equal(items[0]!.feedback, null);
-  assert.equal(items[1]!.score, 0);
+  assert.equal(items[1]!.score, null);
   assert.deepEqual(items[1]!.feedback?.verdict, "up");
   assert.deepEqual(
     (await rejected(server)).map((entry) => [entry.title, entry.rejectionReason]),

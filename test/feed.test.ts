@@ -76,7 +76,7 @@ interface FeedItemPayload {
   tags: FeedTagPayload[];
   topicId: number | null;
   topicName: string | null;
-  score: number;
+  score: number | null;
 }
 
 interface FeedPayload {
@@ -143,6 +143,7 @@ test("/api/feed 返回全部新料，按发布时间从新到旧，未知时间�
   assert.equal(newest.author, "作者甲");
   assert.equal(newest.publishedAt, "2026-01-03T00:30:00.000Z");
   assert.equal(newest.summary, "最新简介");
+  assert.equal(newest.score, null, "还没有打分的条目 score 为 null");
   assert.deepEqual(newest.engagement, { views: 12000, likes: 340, favorites: 56, comments: 7 });
   assert.deepEqual(newest.tags, [
     { id: tagA1, name: "标签 A1", topicId: topicA, topicName: "主题 A", keywordId: null },

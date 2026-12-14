@@ -49,8 +49,8 @@ export interface FeedItem {
   /** 归属主题：有初筛取初筛结果，否则取标签里最小的主题；都没有时为 null。 */
   topicId: number | null;
   topicName: string | null;
-  /** 排序分；没有打分时为 0。 */
-  score: number;
+  /** 排序分（0–1）；还没有打分（没有 judgment）时为 null，卡片据此隐藏分数。 */
+  score: number | null;
 }
 
 export interface FeedFeedback {
@@ -191,7 +191,7 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
         row,
         tags.get(row.id) ?? [],
         topics.get(row.id) ?? null,
-        verdicts.get(row.id)?.score ?? 0,
+        verdicts.get(row.id)?.score ?? null,
         recommendations.get(row.id) ?? null,
         isRecommendable(row, verdicts.get(row.id)),
       ),
@@ -200,7 +200,10 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
 
 /** 排序分降序；同分按发布时间新的在前，未知时间最后，再按 id 倒序稳定。 */
 function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
-  if (b.score !== a.score) return b.score - a.score;
+  // 没有打分的条目按 0 参与排序，排在所有正分条目后面；和改动前 score=0 的顺序一致。
+  const aScore = a.score ?? 0;
+  const bScore = b.score ?? 0;
+  if (bScore !== aScore) return bScore - aScore;
   const aTime = a.publishedAt ? Date.parse(a.publishedAt) : Number.NaN;
   const bTime = b.publishedAt ? Date.parse(b.publishedAt) : Number.NaN;
   const aKnown = Number.isFinite(aTime);
@@ -212,7 +215,7 @@ function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
 
 /**
  * 值得读 = (达标 OR 有 👍) 且未被屏蔽/数字筛选/👎 淘汰。
- * 排序按排序分，没有打分的 👍 条目 score=0 排在后面；反馈随条目一起返回，页面无需再查详情。
+ * 排序按排序分，没有打分的 👍 条目 score 为 null、按 0 排在后面；反馈随条目一起返回，页面无需再查详情。
  */
 export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedItem[] {
   const clauses = ["i.rejection_reason IS NULL"];
@@ -254,7 +257,7 @@ export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
         row,
         tags.get(row.id) ?? [],
         topics.get(row.id) ?? null,
-        verdict?.score ?? 0,
+        verdict?.score ?? null,
         recommendations.get(row.id) ?? null,
         isRecommendable(row, verdict),
       ),
@@ -330,7 +333,7 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
         row,
         tags.get(row.id) ?? [],
         topics.get(row.id) ?? null,
-        verdict?.score ?? 0,
+        verdict?.score ?? null,
         recommendations.get(row.id) ?? null,
         isRecommendable(row, verdict),
       ),
@@ -581,7 +584,7 @@ function toFeedItem(
   row: FeedRow,
   tags: FeedTag[],
   topic: TopicRef | null,
-  score: number,
+  score: number | null,
   recommendation: string | null,
   recommendable: boolean,
 ): FeedItem {
