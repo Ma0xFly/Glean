@@ -55,11 +55,27 @@ export function IconChevronLeft(props: Props) {
   );
 }
 
+export function IconChevronRight(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M9.5 6.5 15 12l-5.5 5.5" />
+    </Svg>
+  );
+}
+
 export function IconList(props: Props) {
   return (
     <Svg {...props}>
       <path d="M8 6.5h11M8 12h11M8 17.5h11" />
       <path d="M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01" strokeWidth={2.4} />
+    </Svg>
+  );
+}
+
+export function IconStar(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M12 3.6l2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8z" />
     </Svg>
   );
 }

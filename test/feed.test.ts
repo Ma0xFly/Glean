@@ -74,6 +74,9 @@ interface FeedItemPayload {
   summary: string | null;
   engagement: Record<string, unknown> | null;
   tags: FeedTagPayload[];
+  topicId: number | null;
+  topicName: string | null;
+  score: number;
 }
 
 interface FeedPayload {
@@ -184,14 +187,18 @@ test("/api/feed 按主题、标签及两者交集筛选，且不重复条目", a
   assert.equal(byTag.status, 200);
   assert.deepEqual(byTag.body.items.map((entry) => entry.title), ["跨主题", "A1"]);
 
-  const both = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?topicId=${topicB}&tagId=${tagA1}`);
-  assert.equal(both.status, 200);
-  assert.deepEqual(both.body.items.map((entry) => entry.title), ["跨主题"]);
-  assert.equal(both.body.items[0]!.tags.length, 2);
+  // 没有初筛时归到标签里最小的主题：跨主题条目只算主题 A，主题 B 下不再出现。
+  const otherTopic = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?topicId=${topicB}&tagId=${tagA1}`);
+  assert.equal(otherTopic.status, 200);
+  assert.deepEqual(otherTopic.body.items, []);
 
-  const none = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?topicId=${topicA}&tagId=${tagB1}`);
-  assert.equal(none.status, 200);
-  assert.deepEqual(none.body.items.map((entry) => entry.title), ["跨主题"]);
+  // 标签筛选仍按 item_tags 判断；归属主题和标签不必属于同一主题。
+  const tagAcrossTopic = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?topicId=${topicA}&tagId=${tagB1}`);
+  assert.equal(tagAcrossTopic.status, 200);
+  assert.deepEqual(tagAcrossTopic.body.items.map((entry) => entry.title), ["跨主题"]);
+  assert.equal(tagAcrossTopic.body.items[0]!.tags.length, 2);
+  assert.equal(tagAcrossTopic.body.items[0]!.topicId, topicA);
+  assert.equal(tagAcrossTopic.body.items[0]!.topicName, "主题 A");
 });
 
 test("/api/feed 的主题筛选按公众号订阅归属公众号文章", async (t) => {

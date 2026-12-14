@@ -36,6 +36,7 @@ const tagCreateSchema = z.object({
 
 const tagUpdateSchema = z.object({
   name: z.string().trim().min(1, "标签名称不能为空").max(100, "标签名称最长 100 个字").optional(),
+  enabled: z.boolean().optional(),
 });
 
 const isoDateSchema = z
@@ -68,6 +69,7 @@ const keywordCreateSchema = z.object({
 
 const keywordUpdateSchema = z.object({
   searchTerm: z.string().trim().min(1, "搜索词不能为空").max(200, "搜索词最长 200 个字").optional(),
+  enabled: z.boolean().optional(),
   bilibiliOrder: bilibiliOrderSchema.nullish(),
   windowDays: windowDaysSchema.nullish(),
   fetchLimit: fetchLimitSchema.nullish(),
@@ -141,6 +143,7 @@ export interface TagConfig {
   id: number;
   topicId: number;
   name: string;
+  enabled: boolean;
 }
 
 export interface TopicConfig {
@@ -156,6 +159,8 @@ export interface KeywordConfig {
   tagId: number;
   source: "bilibili" | "x";
   searchTerm: string;
+  /** 停用只影响采集配置，历史条目和 item_tags 都不动。 */
+  enabled: boolean;
   bilibiliOrder: "favorite" | "comment" | "like" | "latest" | null;
   windowDays: number | null;
   fetchLimit: number | null;
@@ -244,6 +249,7 @@ interface TagRow {
   id: number;
   topic_id: number;
   name: string;
+  enabled: number;
 }
 
 interface KeywordRow {
@@ -251,6 +257,7 @@ interface KeywordRow {
   tag_id: number;
   source: "bilibili" | "x";
   search_term: string;
+  enabled: number;
   bilibili_order: KeywordConfig["bilibiliOrder"];
   window_days: number | null;
   fetch_limit: number | null;
@@ -325,10 +332,10 @@ export function readConfigSnapshot(db: DatabaseSync): ConfigSnapshot {
   const topicRows = db
     .prepare("SELECT id, name, interest_profile, interest_profile_version FROM topics ORDER BY id")
     .all() as unknown as TopicRow[];
-  const tagRows = db.prepare("SELECT id, topic_id, name FROM tags ORDER BY id").all() as unknown as TagRow[];
+  const tagRows = db.prepare("SELECT id, topic_id, name, enabled FROM tags ORDER BY id").all() as unknown as TagRow[];
   const keywordRows = db
     .prepare(
-      `SELECT id, tag_id, source, search_term, bilibili_order, window_days, fetch_limit, x_min_likes, x_since_date
+      `SELECT id, tag_id, source, search_term, enabled, bilibili_order, window_days, fetch_limit, x_min_likes, x_since_date
        FROM keywords ORDER BY id`,
     )
     .all() as unknown as KeywordRow[];
@@ -342,7 +349,7 @@ export function readConfigSnapshot(db: DatabaseSync): ConfigSnapshot {
   const tagsByTopic = new Map<number, TagConfig[]>();
   for (const row of tagRows) {
     const list = tagsByTopic.get(row.topic_id) ?? [];
-    list.push({ id: row.id, topicId: row.topic_id, name: row.name });
+    list.push({ id: row.id, topicId: row.topic_id, name: row.name, enabled: row.enabled === 1 });
     tagsByTopic.set(row.topic_id, list);
   }
 
@@ -359,6 +366,7 @@ export function readConfigSnapshot(db: DatabaseSync): ConfigSnapshot {
       tagId: row.tag_id,
       source: row.source,
       searchTerm: row.search_term,
+      enabled: row.enabled === 1,
       bilibiliOrder: row.bilibili_order,
       windowDays: row.window_days,
       fetchLimit: row.fetch_limit,
@@ -387,11 +395,12 @@ export function buildIngestConfig(db: DatabaseSync): IngestConfig {
   const keywordRows = db
     .prepare(
       `SELECT k.id, g.topic_id, t.name AS topic_name, k.tag_id, g.name AS tag_name,
-              k.source, k.search_term, k.bilibili_order, k.window_days, k.fetch_limit,
+              k.source, k.search_term, k.enabled, k.bilibili_order, k.window_days, k.fetch_limit,
               k.x_min_likes, k.x_since_date
        FROM keywords k
        JOIN tags g ON g.id = k.tag_id
        JOIN topics t ON t.id = g.topic_id
+       WHERE k.enabled = 1 AND g.enabled = 1
        ORDER BY k.id`,
     )
     .all() as unknown as (KeywordRow & { topic_id: number; topic_name: string; tag_name: string })[];
@@ -428,7 +437,7 @@ export function buildIngestConfig(db: DatabaseSync): IngestConfig {
        JOIN topics t ON t.id = g.topic_id
        CROSS JOIN (SELECT 'bilibili' AS source UNION ALL SELECT 'x' AS source) s
        LEFT JOIN engagement_limits e ON e.tag_id = g.id AND e.source = s.source
-       WHERE e.id IS NULL
+       WHERE e.id IS NULL AND g.enabled = 1
        ORDER BY g.id, s.source`,
     )
     .all() as unknown as {
@@ -512,13 +521,13 @@ function readTopic(db: DatabaseSync, id: number): TopicConfig | undefined {
     .prepare("SELECT id, name, interest_profile, interest_profile_version FROM topics WHERE id = ?")
     .get(id) as unknown as TopicRow | undefined;
   if (!row) return undefined;
-  const tags = db.prepare("SELECT id, topic_id, name FROM tags WHERE topic_id = ? ORDER BY id").all(id) as unknown as TagRow[];
+  const tags = db.prepare("SELECT id, topic_id, name, enabled FROM tags WHERE topic_id = ? ORDER BY id").all(id) as unknown as TagRow[];
   return {
     id: row.id,
     name: row.name,
     interestProfile: row.interest_profile,
     interestProfileVersion: row.interest_profile_version,
-    tags: tags.map((tag) => ({ id: tag.id, topicId: tag.topic_id, name: tag.name })),
+    tags: tags.map((tag) => ({ id: tag.id, topicId: tag.topic_id, name: tag.name, enabled: tag.enabled === 1 })),
   };
 }
 
@@ -534,7 +543,7 @@ export function createTag(db: DatabaseSync, input: unknown): TagConfig {
     const row = db
       .prepare("INSERT INTO tags (topic_id, name) VALUES (?, ?) RETURNING id")
       .get(data.topicId, data.name) as unknown as IdRow;
-    return { id: row.id, topicId: data.topicId, name: data.name };
+    return { id: row.id, topicId: data.topicId, name: data.name, enabled: true };
   } catch (error) {
     translateSqliteError(error);
   }
@@ -542,16 +551,20 @@ export function createTag(db: DatabaseSync, input: unknown): TagConfig {
 
 export function updateTag(db: DatabaseSync, id: number, input: unknown): TagConfig {
   const data = parse(tagUpdateSchema, input);
-  const current = db.prepare("SELECT id, topic_id, name FROM tags WHERE id = ?").get(id) as unknown as TagRow | undefined;
+  const current = db
+    .prepare("SELECT id, topic_id, name, enabled FROM tags WHERE id = ?")
+    .get(id) as unknown as TagRow | undefined;
   if (!current) throw new ConfigError(404, "标签不存在");
+  const name = data.name ?? current.name;
+  const enabled = data.enabled ?? (current.enabled === 1);
   try {
     db.prepare(
-      `UPDATE tags SET name = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`,
-    ).run(data.name ?? current.name, id);
+      `UPDATE tags SET name = ?, enabled = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`,
+    ).run(name, enabled ? 1 : 0, id);
   } catch (error) {
     translateSqliteError(error);
   }
-  return { id, topicId: current.topic_id, name: data.name ?? current.name };
+  return { id, topicId: current.topic_id, name, enabled };
 }
 
 export function deleteTag(db: DatabaseSync, id: number): void {
@@ -615,7 +628,7 @@ export function createKeyword(db: DatabaseSync, input: unknown): KeywordConfig {
 function readKeyword(db: DatabaseSync, id: number): KeywordConfig | undefined {
   const row = db
     .prepare(
-      `SELECT id, tag_id, source, search_term, bilibili_order, window_days, fetch_limit, x_min_likes, x_since_date
+      `SELECT id, tag_id, source, search_term, enabled, bilibili_order, window_days, fetch_limit, x_min_likes, x_since_date
        FROM keywords WHERE id = ?`,
     )
     .get(id) as unknown as KeywordRow | undefined;
@@ -625,6 +638,7 @@ function readKeyword(db: DatabaseSync, id: number): KeywordConfig | undefined {
     tagId: row.tag_id,
     source: row.source,
     searchTerm: row.search_term,
+    enabled: row.enabled === 1,
     bilibiliOrder: row.bilibili_order,
     windowDays: row.window_days,
     fetchLimit: row.fetch_limit,
@@ -641,6 +655,7 @@ export function updateKeyword(db: DatabaseSync, id: number, input: unknown): Key
   // undefined 表示这次没传、保持原值；null 表示清空或回到默认（B站 的三个条件不允许为空）。
   const next = {
     searchTerm: data.searchTerm ?? current.searchTerm,
+    enabled: data.enabled ?? current.enabled,
     bilibiliOrder: values.bilibiliOrder === undefined ? current.bilibiliOrder : values.bilibiliOrder,
     windowDays: values.windowDays === undefined ? current.windowDays : values.windowDays,
     fetchLimit: values.fetchLimit === undefined ? current.fetchLimit : values.fetchLimit,
@@ -650,11 +665,12 @@ export function updateKeyword(db: DatabaseSync, id: number, input: unknown): Key
   try {
     db.prepare(
       `UPDATE keywords
-       SET search_term = ?, bilibili_order = ?, window_days = ?, fetch_limit = ?, x_min_likes = ?, x_since_date = ?,
-           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       SET search_term = ?, enabled = ?, bilibili_order = ?, window_days = ?, fetch_limit = ?,
+           x_min_likes = ?, x_since_date = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        WHERE id = ?`,
     ).run(
       next.searchTerm,
+      next.enabled ? 1 : 0,
       next.bilibiliOrder,
       next.windowDays,
       next.fetchLimit,

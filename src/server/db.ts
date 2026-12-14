@@ -196,6 +196,68 @@ const MIGRATIONS: readonly string[] = [
     assigned_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   ) STRICT;
   `,
+  // 第 2 段：第一级初筛单独一张表（model_judgments 保持 0A 定下的结构不动）。
+  // 身份由内容哈希、初筛提示词版本、全部主题画像指纹和模型共同确定，所以版本变化会另起一行。
+  // topic_probabilities 原样存模型返回的 JSON，读取层按当前达标线判断是否落选，不回写条目。
+  `
+  CREATE TABLE model_screenings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    content_hash TEXT NOT NULL,
+    is_ad REAL NOT NULL CHECK (is_ad BETWEEN 0 AND 1),
+    has_actionable_steps REAL NOT NULL CHECK (has_actionable_steps BETWEEN 0 AND 1),
+    topic_id INTEGER REFERENCES topics(id) ON DELETE CASCADE, -- NULL = 都不属于
+    topic_probabilities TEXT NOT NULL,                        -- JSON: {"topic:1":0.9,"none":0.1}
+    topic_confidence REAL NOT NULL CHECK (topic_confidence BETWEEN 0 AND 1),
+    prompt_version INTEGER NOT NULL,
+    interest_profiles_version TEXT NOT NULL,                  -- 全部主题画像版本的稳定指纹
+    model TEXT NOT NULL,
+    judged_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    UNIQUE (item_id, content_hash, prompt_version, interest_profiles_version, model)
+  ) STRICT;
+
+  -- 每级失败都按身份累计：内容、提示词或模型变化后是新身份，重新从 0 次算起。
+  -- 到了次数上限就留在表里，runner 不再选中，便于排查最近一次失败原因。
+  CREATE TABLE model_call_failures (
+    stage TEXT NOT NULL CHECK (stage IN ('screening','scoring')),
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    identity TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    last_error TEXT,
+    next_attempt_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    PRIMARY KEY (item_id, stage, identity)
+  ) STRICT;
+  `,
+  // 第 3 段：区分线上初筛和评测候选模型的初筛。候选结果只用于对比，
+  // 不推进条目状态、不写落选原因，读层也不把它当成当前判断。
+  // 身份唯一约束保持不变：候选模型与线上模型完全相同的时候复用同一行。
+  `
+  ALTER TABLE model_screenings ADD COLUMN purpose TEXT NOT NULL DEFAULT 'production'
+    CHECK (purpose IN ('production', 'candidate'));
+  CREATE INDEX model_screenings_purpose_idx ON model_screenings (purpose);
+  `,
+  // 第 4 段：展示用的 AI 推荐理由。与 model_screenings 同风格，按内容哈希另存一行：
+  // 条目内容更新后旧理由不再匹配，runner 会为新内容另生成一条，不改 items 表结构。
+  // 这张表只服务展示，不参与 model_status、筛选、排序和落选判定。
+  `
+  CREATE TABLE item_recommendations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    content_hash TEXT NOT NULL,
+    recommendation TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_version INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    UNIQUE (item_id, content_hash, prompt_version, model)
+  ) STRICT;
+  `,
+  // 第 5 段：标签和关键词可以停用。「不关注了」不能用删除表达：item_tags 的外键是级联删除，
+  // 删标签会抹掉历史条目上的归属；停用只影响采集侧配置，历史数据和标签本身都保留。
+  // 现有数据默认启用，避免升级后采集突然停下。
+  `
+  ALTER TABLE tags ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1));
+  ALTER TABLE keywords ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1));
+  `,
 ];
 
 export function openDatabase(filename: string): DatabaseSync {
