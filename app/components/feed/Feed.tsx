@@ -54,11 +54,11 @@ function readDay(iso: string | null): { key: string; date: string; weekday: stri
   };
 }
 
-/** 服务端已经按发布时间倒序；这里只按北京日期切段，未知时间落在最后。 */
+/** 服务端已经按采集日期倒序（同一天连续）；这里只按北京日期切段，未知时间落在最后。 */
 function groupByDay<Item extends FeedItem>(items: Item[]): DayGroup<Item>[] {
   const groups: DayGroup<Item>[] = [];
   for (const item of items) {
-    const day = readDay(item.publishedAt);
+    const day = readDay(item.firstSeenAt);
     const key = day?.key ?? "unknown";
     let group = groups.at(-1);
     if (!group || group.key !== key) {
@@ -115,7 +115,7 @@ function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode;
         {badge ? <span className="shrink-0">{badge}</span> : null}
         <span className="min-w-0 truncate text-ink-3">{item.author ?? "作者未知"}</span>
         <time dateTime={item.publishedAt ?? undefined} className="mono ml-auto shrink-0 text-[11.5px]">
-          {publishedAt ?? "时间未知"}
+          {publishedAt ? `发布 ${publishedAt}` : "发布时间未知"}
         </time>
       </header>
 
@@ -176,7 +176,7 @@ export function DayList<Item extends FeedItem>({
           <DayHeader group={group} />
           <ol className="divide-y divide-line-soft lg:divide-y-0 lg:pt-1">
             {group.items.map((item) => (
-              <TimelineSlot key={item.id} at={item.publishedAt}>
+              <TimelineSlot key={item.id} at={item.firstSeenAt}>
                 <FeedCard item={item} footer={footer?.(item)} badge={badge?.(item)} />
               </TimelineSlot>
             ))}
@@ -184,30 +184,6 @@ export function DayList<Item extends FeedItem>({
         </section>
       ))}
     </div>
-  );
-}
-
-/**
- * 精选按排序分排会跨日期，不能套日期分组；这里复用同一张卡片和时间轴槽位，
- * 只是不插日期标头，顺序完全由服务端的排序决定。
- */
-export function FeedList<Item extends FeedItem>({
-  items,
-  footer,
-  badge,
-}: {
-  items: Item[];
-  footer?: (item: Item) => ReactNode;
-  badge?: (item: Item) => ReactNode;
-}) {
-  return (
-    <ol className="divide-y divide-line-soft lg:divide-y-0">
-      {items.map((item) => (
-        <TimelineSlot key={item.id} at={item.publishedAt}>
-          <FeedCard item={item} footer={footer?.(item)} badge={badge?.(item)} />
-        </TimelineSlot>
-      ))}
-    </ol>
   );
 }
 

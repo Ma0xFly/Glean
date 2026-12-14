@@ -39,6 +39,8 @@ export interface FeedItem {
   title: string;
   author: string | null;
   publishedAt: string | null;
+  /** 第一次进库的时间；列表按它的北京日历日分组，与原文发布时间无关。 */
+  firstSeenAt: string;
   summary: string | null;
   /** 当前内容哈希对应的中文推荐理由；还没生成或内容更新后为 null。 */
   recommendation: string | null;
@@ -117,6 +119,7 @@ interface FeedRow {
   title: string;
   author: string | null;
   published_at: string | null;
+  first_seen_at: string;
   summary: string | null;
   content: string | null;
   transcript: string | null;
@@ -141,7 +144,11 @@ interface RejectedRow extends FeedRow {
 }
 
 const ITEM_COLUMNS = `i.id, i.source, i.collection_method, i.search_term, i.collection_conditions,
-  i.url, i.title, i.author, i.published_at, i.summary, i.content, i.transcript, i.engagement, i.rejection_reason`;
+  i.url, i.title, i.author, i.published_at, i.first_seen_at, i.summary, i.content, i.transcript, i.engagement, i.rejection_reason`;
+
+/** 情报和落选共用：北京采集日期倒序 → 组内发布时间倒序（未知最后）→ id 倒序。 */
+const LIST_ORDER_BY = `date(i.first_seen_at, '+8 hours') DESC,
+  (i.published_at IS NULL) ASC, i.published_at DESC, i.id DESC`;
 
 /** 归属主题是否命中筛选；没有归属时不命中任何具体主题。 */
 function matchesTopic(topic: { id: number } | null | undefined, topicId: number | null): boolean {
@@ -151,7 +158,8 @@ function matchesTopic(topic: { id: number } | null | undefined, topicId: number 
 /**
  * 情报只取「没有被淘汰、也还没有反馈」的条目。
  * 模型落选在读取后按当前设置判断，不在 SQL 里重复一份判定逻辑。
- * 发布时间按 ISO 字符串比较（入库时已统一成 UTC）；未知时间排在最后，同时间用 id 倒序稳定排序。
+ * 先按北京采集日期倒序分组，组内按发布时间倒序（未知时间最后）；发布时间按 ISO 字符串比较
+ * （入库时已统一成 UTC），同时间用 id 倒序稳定排序。
  */
 export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
   const clauses = [
@@ -166,7 +174,7 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
       `SELECT ${ITEM_COLUMNS}
        FROM items i
        WHERE ${clauses.join(" AND ")}
-       ORDER BY (i.published_at IS NULL) ASC, i.published_at DESC, i.id DESC`,
+       ORDER BY ${LIST_ORDER_BY}`,
     )
     .all(...params) as unknown as FeedRow[];
 
@@ -198,8 +206,19 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
     );
 }
 
-/** 排序分降序；同分按发布时间新的在前，未知时间最后，再按 id 倒序稳定。 */
+/** 北京日历日键（UTC+8，无夏令时）；与 SQLite date(first_seen_at, '+8 hours') 同一口径。 */
+function beijingDayKey(iso: string): string {
+  const timestamp = Date.parse(iso);
+  if (Number.isNaN(timestamp)) return "";
+  return new Date(timestamp + 8 * 3_600_000).toISOString().slice(0, 10);
+}
+
+/** 采集日期倒序 → 组内排序分降序 → 发布时间倒序（未知最后）→ id 倒序。 */
 function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
+  // 同一采集日必须连续，前端才能直接按天切段；日期相同才轮到组内排序。
+  const aDay = beijingDayKey(a.firstSeenAt);
+  const bDay = beijingDayKey(b.firstSeenAt);
+  if (aDay !== bDay) return aDay < bDay ? 1 : -1;
   // 没有打分的条目按 0 参与排序，排在所有正分条目后面；和改动前 score=0 的顺序一致。
   const aScore = a.score ?? 0;
   const bScore = b.score ?? 0;
@@ -216,7 +235,8 @@ function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
 /**
  * 精选（原「值得读」）= 未被屏蔽/数字筛选/👎 淘汰，且（排序分百分制整数 ≥ 门槛 或 有 👍）。
  * 门槛在读取时按当前设置计算，改了立即生效，不重新调用模型；👍 的条目即使分不够也留在精选。
- * 排序按排序分，没有打分的 👍 条目 score 为 null、按 0 排在后面；反馈随条目一起返回，页面无需再查详情。
+ * 先按北京采集日期倒序分组，组内按排序分降序；没有打分的 👍 条目 score 为 null、按 0 排在后面。
+ * 反馈随条目一起返回，页面无需再查详情。
  */
 export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedItem[] {
   const settings = readModelSettings(db);
@@ -310,7 +330,7 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
       `SELECT ${ITEM_COLUMNS}
        FROM items i
        WHERE ${clauses.join(" AND ")}
-       ORDER BY (i.published_at IS NULL) ASC, i.published_at DESC, i.id DESC`,
+       ORDER BY ${LIST_ORDER_BY}`,
     )
     .all(...params) as unknown as RejectedRow[];
 
@@ -605,6 +625,7 @@ function toFeedItem(
     title: row.title,
     author: row.author,
     publishedAt: row.published_at,
+    firstSeenAt: row.first_seen_at,
     summary: row.summary,
     recommendation,
     recommendable,
