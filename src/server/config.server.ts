@@ -155,20 +155,16 @@ export interface TagConfig {
   enabled: boolean;
 }
 
-export interface TopicConfig {
-  id: number;
-  name: string;
-  interestProfile: string;
-  interestProfileVersion: number;
-  tags: TagConfig[];
-}
-
-/** 画像 JSON 接口的返回形状：定时任务不关心标签，只拿画像版本。 */
+/** 主题画像：后台主题配置和给定时任务的画像接口共用这四个字段。 */
 export interface TopicProfile {
   id: number;
   name: string;
   interestProfile: string;
   interestProfileVersion: number;
+}
+
+export interface TopicConfig extends TopicProfile {
+  tags: TagConfig[];
 }
 
 export interface KeywordConfig {
@@ -345,6 +341,16 @@ export function readSettings(db: DatabaseSync): SettingsConfig {
   };
 }
 
+/** 后台快照、单主题读取和画像接口共用这份列映射，避免四个字段各写一遍。 */
+function toTopicProfile(row: TopicRow): TopicProfile {
+  return {
+    id: row.id,
+    name: row.name,
+    interestProfile: row.interest_profile,
+    interestProfileVersion: row.interest_profile_version,
+  };
+}
+
 export function readConfigSnapshot(db: DatabaseSync): ConfigSnapshot {
   const topicRows = db
     .prepare("SELECT id, name, interest_profile, interest_profile_version FROM topics ORDER BY id")
@@ -371,13 +377,7 @@ export function readConfigSnapshot(db: DatabaseSync): ConfigSnapshot {
   }
 
   return {
-    topics: topicRows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      interestProfile: row.interest_profile,
-      interestProfileVersion: row.interest_profile_version,
-      tags: tagsByTopic.get(row.id) ?? [],
-    })),
+    topics: topicRows.map((row) => ({ ...toTopicProfile(row), tags: tagsByTopic.get(row.id) ?? [] })),
     keywords: keywordRows.map((row) => ({
       id: row.id,
       tagId: row.tag_id,
@@ -510,11 +510,18 @@ export function createTopic(db: DatabaseSync, input: unknown): TopicConfig {
 }
 
 /**
- * 兴趣画像变了就升版本：模型判断要记下用的是哪一版画像（spec「模型判断」）。
- * 后台表单和画像 JSON 接口共用这一处，避免两条写入路径对「内容相同」的判断漂移。
+ * 后台表单和画像 JSON 接口共用的落库逻辑：画像变了才升版本（模型判断要记下用的是哪一版画像），
+ * 内容相同不 +1；名称和更新时间一并写回。返回落库后的版本号。
  */
-function nextInterestProfileVersion(currentProfile: string, currentVersion: number, nextProfile: string): number {
-  return nextProfile === currentProfile ? currentVersion : currentVersion + 1;
+function writeTopic(db: DatabaseSync, current: TopicRow, name: string, interestProfile: string): number {
+  const version = interestProfile === current.interest_profile ? current.interest_profile_version : current.interest_profile_version + 1;
+  db.prepare(
+    `UPDATE topics
+     SET name = ?, interest_profile = ?, interest_profile_version = ?,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     WHERE id = ?`,
+  ).run(name, interestProfile, version, current.id);
+  return version;
 }
 
 export function updateTopic(db: DatabaseSync, id: number, input: unknown): TopicConfig {
@@ -524,16 +531,8 @@ export function updateTopic(db: DatabaseSync, id: number, input: unknown): Topic
     .get(id) as unknown as TopicRow | undefined;
   if (!current) throw new ConfigError(404, "主题不存在");
 
-  const name = data.name ?? current.name;
-  const interestProfile = data.interestProfile ?? current.interest_profile;
-  const version = nextInterestProfileVersion(current.interest_profile, current.interest_profile_version, interestProfile);
   try {
-    db.prepare(
-      `UPDATE topics
-       SET name = ?, interest_profile = ?, interest_profile_version = ?,
-           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-       WHERE id = ?`,
-    ).run(name, interestProfile, version, id);
+    writeTopic(db, current, data.name ?? current.name, data.interestProfile ?? current.interest_profile);
   } catch (error) {
     translateSqliteError(error);
   }
@@ -554,11 +553,12 @@ export function readTopicProfiles(db: DatabaseSync): TopicProfile[] {
 }
 
 /**
- * 只改兴趣画像，校验比后台表单严（去空白后 1–2000 字），版本规则仍与表单共用。
+ * 只改兴趣画像，校验比后台表单严（去空白后 1–2000 字），落库走和表单同一段 writeTopic。
  *
- * 边界：版本一变，初筛身份里的「全部主题画像指纹」就变了（ADR 0001 §2），
- * 所有主题的存量条目都会重新初筛；属于该主题的条目随后重新打分。定时任务每次写入
- * 都要按库里的条目量评估这波模型调用，不要在高频循环里反复写不同内容。
+ * 边界：版本 +1 会改变初筛身份里的「全部主题画像指纹」和该主题的打分身份（ADR 0001 §2），
+ * 但线上 runner 只领取还没初筛的条目，已有 judgment 的条目不会因版本变化自动重跑
+ * （ADR 0001 §2「线上不自动重判」）。所以定时任务写画像本身不会立刻触发全库模型调用，
+ * 之后新入库的条目才用新画像；要重跑存量条目得另走评测/重判，不由这个接口触发。
  */
 export function updateTopicProfile(db: DatabaseSync, id: number, input: unknown): TopicProfile {
   const data = parse(topicProfileSchema, input);
@@ -567,21 +567,9 @@ export function updateTopicProfile(db: DatabaseSync, id: number, input: unknown)
     .get(id) as unknown as TopicRow | undefined;
   if (!current) throw new ConfigError(404, "主题不存在");
 
-  const version = nextInterestProfileVersion(current.interest_profile, current.interest_profile_version, data.interestProfile);
   // 存 trim 后的文本：首尾空白不影响模型判断，存原样会让「内容相同」跟着空白变化。
-  db.prepare(
-    `UPDATE topics
-     SET interest_profile = ?, interest_profile_version = ?,
-         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-     WHERE id = ?`,
-  ).run(data.interestProfile, version, id);
-
-  return {
-    id: current.id,
-    name: current.name,
-    interestProfile: data.interestProfile,
-    interestProfileVersion: version,
-  };
+  const interestProfileVersion = writeTopic(db, current, current.name, data.interestProfile);
+  return { ...toTopicProfile(current), interestProfile: data.interestProfile, interestProfileVersion };
 }
 
 function readTopic(db: DatabaseSync, id: number): TopicConfig | undefined {
@@ -591,10 +579,7 @@ function readTopic(db: DatabaseSync, id: number): TopicConfig | undefined {
   if (!row) return undefined;
   const tags = db.prepare("SELECT id, topic_id, name, enabled FROM tags WHERE topic_id = ? ORDER BY id").all(id) as unknown as TagRow[];
   return {
-    id: row.id,
-    name: row.name,
-    interestProfile: row.interest_profile,
-    interestProfileVersion: row.interest_profile_version,
+    ...toTopicProfile(row),
     tags: tags.map((tag) => ({ id: tag.id, topicId: tag.topic_id, name: tag.name, enabled: tag.enabled === 1 })),
   };
 }
