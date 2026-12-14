@@ -105,7 +105,7 @@ function TimelineSlot({ at, children }: { at: string | null; children: ReactNode
 function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode; badge?: ReactNode }) {
   const publishedAt = formatBeijingTime(item.publishedAt);
   return (
-    <article className="min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4">
+    <article className="relative min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4">
       <header className="flex min-h-[22px] items-center gap-2 text-[12.5px] leading-[18px] text-ink-4">
         <span className="inline-flex h-[22px] shrink-0 items-center rounded-full bg-bg-sunk px-2 text-[11.5px] font-medium text-ink-3 ring-1 ring-inset ring-line-soft">
           {sourceLabel(item.source)}
@@ -117,7 +117,12 @@ function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode;
         </time>
       </header>
 
-      <h3 className="mt-1.5 text-[16.5px] font-semibold leading-[1.5] tracking-tight text-ink lg:text-[17px]">
+      {/* 整张卡片可点进详情；标题和反馈要浮在详情链接层之上，否则点不到。
+          链接本身不能加 sr-only：那个类会把它变成绝对定位，铺满卡片的伪元素就只剩 1 像素。 */}
+      <Link to={`/items/${item.id}`} className="after:absolute after:inset-0 after:content-['']">
+        <span className="sr-only">查看详情：{item.title}</span>
+      </Link>
+      <h3 className="relative z-10 mt-1.5 text-[16.5px] font-semibold leading-[1.5] tracking-tight text-ink lg:text-[17px]">
         <a
           href={item.url}
           target="_blank"
@@ -136,16 +141,10 @@ function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode;
 
       <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <ItemTags tags={item.tags} />
-        <Link
-          to={`/items/${item.id}`}
-          className="shrink-0 text-[12px] text-ink-4 transition-colors hover:text-accent"
-        >
-          详情
-        </Link>
         <Engagement data={item.engagement} className="ml-auto" />
       </div>
 
-      {footer ? <div>{footer}</div> : null}
+      {footer ? <div className="relative z-10">{footer}</div> : null}
     </article>
   );
 }

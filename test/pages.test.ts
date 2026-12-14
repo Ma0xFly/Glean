@@ -17,7 +17,7 @@ function renderedMarkup(html: string): string {
   return html.replace(/<script[\s\S]*?<\/script>/g, "");
 }
 
-test("卡片标题是原文外链、另有详情入口和推荐理由；详情页不再显示全文和字幕", async (t) => {
+test("卡片标题是原文外链、整卡可点进详情并显示推荐理由；详情页不再显示全文和字幕", async (t) => {
   const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "silent" });
   t.after(() => vite.close());
   const build = (await vite.ssrLoadModule("virtual:react-router/server-build")) as ServerBuild;
@@ -67,7 +67,13 @@ test("卡片标题是原文外链、另有详情入口和推荐理由；详情�
     homeMarkup.includes(`href="${url}" target="_blank" rel="noopener noreferrer"`),
     "卡片标题应直接打开原文并新开标签页",
   );
-  assert.ok(homeMarkup.includes(`href="/items/${id}"`), "卡片应另有详情入口");
+  // 整卡可点靠的是详情链接上铺满卡片的伪元素；只断言 href 存在会漏掉它被删掉的情况。
+  const detailLink = (homeMarkup.match(/<a [^>]*href="\/items\/\d+"[^>]*>/g) ?? []).find((tag) =>
+    tag.includes("after:inset-0"),
+  );
+  assert.ok(detailLink, "详情链接应铺满整张卡片");
+  assert.ok(/<h3 class="relative z-10/.test(homeMarkup), "标题要浮在详情链接层之上，否则点不到原文");
+  assert.ok(!homeMarkup.includes(">详情<"), "不再有单独的「详情」按钮");
   assert.ok(homeMarkup.includes("中文推荐理由"));
   assert.ok(homeMarkup.includes("正在生成推荐理由…"), "没有推荐理由的卡片显示占位");
   assert.ok(!homeMarkup.includes("英文来源简介"), "卡片不回退显示来源简介");
