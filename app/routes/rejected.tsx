@@ -1,19 +1,20 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
 import { data, Link, redirect, useLoaderData, useRouteLoaderData } from "react-router";
 import { getDatabase } from "../../src/server/database.ts";
 import {
   ITEM_SOURCES,
   REJECTION_REASONS,
+  normalizeSearchQuery,
   parseEnumParam,
   readRejectedFeed,
   type ItemSource,
   type RejectionReason,
 } from "../../src/server/feed.ts";
 import { saveFeedbackSubmission } from "../../src/server/feedback.ts";
-import { DayList, FilterPill, TagFilterRow } from "../components/feed/Feed";
+import { DayList, FilterPill, SearchChip, SearchForm, TagFilterRow, feedEmptyTitle } from "../components/feed/Feed";
 import { FeedbackForm } from "../components/feed/FeedbackForm";
-import { PhoneBar } from "../components/shell/SiteShell";
+import { PhoneBar, SearchBarButton } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
 import { EmptyState } from "../components/ui/Page";
 import { Wordmark } from "../components/Wordmark";
@@ -36,12 +37,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const parsedSource = parseEnumParam(url.searchParams.get("source") ?? undefined, ITEM_SOURCES);
   const reason = parsedReason.ok ? parsedReason.value : null;
   const source = parsedSource.ok ? parsedSource.value : null;
+  const q = normalizeSearchQuery(url.searchParams.get("q"));
   return {
     topicId,
     tagId,
     reason,
     source,
-    items: readRejectedFeed(getDatabase(), { topicId, tagId, reason, source }),
+    q,
+    items: readRejectedFeed(getDatabase(), { topicId, tagId, reason, source, q }),
   };
 }
 
@@ -64,6 +67,7 @@ interface HrefFilter {
   reason: RejectionReason | null;
   source: ItemSource | null;
   tagId: number | null;
+  q: string;
 }
 
 /** 每个筛选链接都带上其它条件，点一个不会把别的筛选清掉。 */
@@ -73,6 +77,7 @@ function rejectedHref(filter: HrefFilter): string {
   if (filter.reason !== null) params.set("reason", filter.reason);
   if (filter.source !== null) params.set("source", filter.source);
   if (filter.tagId !== null) params.set("tagId", String(filter.tagId));
+  if (filter.q !== "") params.set("q", filter.q);
   const query = params.toString();
   return query ? `/rejected?${query}` : "/rejected";
 }
@@ -87,10 +92,13 @@ function FilterRow({ label, children }: { label: string; children: ReactNode }) 
 }
 
 export default function Rejected() {
-  const { items, topicId, reason, source, tagId } = useLoaderData<typeof loader>();
+  const { items, topicId, reason, source, tagId, q } = useLoaderData<typeof loader>();
   const topics = useRouteLoaderData<typeof rootLoader>("root")?.topics ?? [];
-  const filtered = topicId !== null || reason !== null || source !== null || tagId !== null;
-  const href = (patch: Partial<HrefFilter>): string => rejectedHref({ topicId, reason, source, tagId, ...patch });
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searching = q !== "";
+  const otherFiltered = topicId !== null || reason !== null || source !== null || tagId !== null;
+  const filtered = otherFiltered || searching;
+  const href = (patch: Partial<HrefFilter>): string => rejectedHref({ topicId, reason, source, tagId, q, ...patch });
 
   return (
     <div className="pb-6">
@@ -101,14 +109,33 @@ export default function Rejected() {
           </Link>
         }
         title="落选"
+        actions={<SearchBarButton active={searching} expanded={searchOpen} onClick={() => setSearchOpen((open) => !open)} />}
       />
+      {searchOpen ? (
+        <SearchForm
+          q={q}
+          basePath="/rejected"
+          hidden={{ topicId, tagId, reason, source }}
+          autoFocus
+          onSubmit={() => setSearchOpen(false)}
+          className="w-full py-2 lg:hidden"
+        />
+      ) : null}
 
       <header className="hidden items-end justify-between gap-4 pb-3 pt-1 lg:flex">
         <div>
           <h1 className="text-[24px] font-semibold leading-[1.3] tracking-tight text-ink">落选</h1>
           <p className="mt-1 text-[13px] text-ink-3">没进信息流的条目和原因；反馈 👍 可以救回「精选」。</p>
         </div>
-        <span className="chip num shrink-0">{items.length} 条</span>
+        <div className="flex shrink-0 items-center gap-2">
+          <SearchForm
+            q={q}
+            basePath="/rejected"
+            hidden={{ topicId, tagId, reason, source }}
+            className="w-[220px]"
+          />
+          <span className="chip num shrink-0">{items.length} 条</span>
+        </div>
       </header>
 
       <div className="flex items-center justify-between py-2 lg:hidden">
@@ -146,14 +173,23 @@ export default function Rejected() {
             href({ topicId: nextTagId === null || topicId !== null ? nextTopicId : null, tagId: nextTagId })
           }
         />
+        {searching ? (
+          <div className="flex flex-wrap gap-2 pt-1">
+            <SearchChip q={q} clearHref={href({ q: "" })} />
+          </div>
+        ) : null}
       </div>
 
       {items.length === 0 ? (
         <div className="mt-1 lg:card">
           <EmptyState
-            title={filtered ? "当前筛选下还没有落选条目" : "还没有落选条目"}
+            title={feedEmptyTitle(q, otherFiltered, "落选条目")}
             action={
-              filtered ? (
+              searching ? (
+                <Link to={href({ q: "" })} className={buttonClass("secondary")}>
+                  清除搜索
+                </Link>
+              ) : filtered ? (
                 <Link to="/rejected" className={buttonClass("secondary")}>
                   清除筛选
                 </Link>
@@ -164,7 +200,11 @@ export default function Rejected() {
               )
             }
           >
-            {filtered ? "换一个原因、信源或标签试试。" : "被屏蔽、超出范围或点过 👎 的条目会出现在这里。"}
+            {searching
+              ? "换一个关键词，或清除搜索。"
+              : filtered
+                ? "换一个原因、信源或标签试试。"
+                : "被屏蔽、超出范围或点过 👎 的条目会出现在这里。"}
           </EmptyState>
         </div>
       ) : (

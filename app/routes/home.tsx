@@ -2,16 +2,19 @@ import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react
 import { data, Link, redirect, useLoaderData, useRouteLoaderData } from "react-router";
 import { useState } from "react";
 import { getDatabase } from "../../src/server/database.ts";
-import { readFeed } from "../../src/server/feed.ts";
+import { normalizeSearchQuery, readFeed } from "../../src/server/feed.ts";
 import { saveFeedbackSubmission } from "../../src/server/feedback.ts";
 import {
   ActiveFilterChips,
   DayList,
   FeedFilterSheet,
   FeedFilters,
+  SearchForm,
+  feedEmptyTitle,
+  feedHref,
 } from "../components/feed/Feed";
 import { FeedbackForm } from "../components/feed/FeedbackForm";
-import { FilterBarButton, PhoneBar } from "../components/shell/SiteShell";
+import { FilterBarButton, PhoneBar, SearchBarButton } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
 import { EmptyState } from "../components/ui/Page";
 import { Wordmark } from "../components/Wordmark";
@@ -33,11 +36,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
   const topicId = optionalId(url.searchParams.get("topicId"));
   const tagId = optionalId(url.searchParams.get("tagId"));
+  const q = normalizeSearchQuery(url.searchParams.get("q"));
   const db = getDatabase();
   return {
     topicId,
     tagId,
-    items: readFeed(db, { topicId, tagId }),
+    q,
+    items: readFeed(db, { topicId, tagId, q }),
   };
 }
 
@@ -62,11 +67,13 @@ export async function action({ request }: ActionFunctionArgs) {
 
 
 export default function Home() {
-  const { items, topicId, tagId } = useLoaderData<typeof loader>();
+  const { items, topicId, tagId, q } = useLoaderData<typeof loader>();
   // 主题列表在根路由已经读过；首页只取条目，避免每次筛选都再查一遍主题和标签。
   const topics = useRouteLoaderData<typeof rootLoader>("root")?.topics ?? [];
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const filtered = topicId !== null || tagId !== null;
+  const searching = q !== "";
 
   return (
     <div className="pb-6">
@@ -77,14 +84,30 @@ export default function Home() {
           </Link>
         }
         title="情报"
-        actions={<FilterBarButton active={filtered} expanded={sheetOpen} onClick={() => setSheetOpen(true)} />}
+        actions={
+          <>
+            <SearchBarButton active={searching} expanded={searchOpen} onClick={() => setSearchOpen((open) => !open)} />
+            <FilterBarButton active={filtered} expanded={sheetOpen} onClick={() => setSheetOpen(true)} />
+          </>
+        }
       />
+      {searchOpen ? (
+        <SearchForm
+          q={q}
+          basePath="/"
+          hidden={{ topicId, tagId }}
+          autoFocus
+          onSubmit={() => setSearchOpen(false)}
+          className="w-full py-2 lg:hidden"
+        />
+      ) : null}
       <FeedFilterSheet
         open={sheetOpen}
         onClose={() => setSheetOpen(false)}
         topics={topics}
         topicId={topicId}
         tagId={tagId}
+        q={q}
       />
 
       <header className="hidden items-end justify-between gap-4 pb-3 pt-1 lg:flex">
@@ -92,11 +115,14 @@ export default function Home() {
           <h1 className="text-[24px] font-semibold leading-[1.3] tracking-tight text-ink">情报</h1>
           <p className="mt-1 text-[13px] text-ink-3">按采集日期分组，组内按发布时间从新到旧，时间为北京时间。</p>
         </div>
-        <span className="chip num shrink-0">{items.length} 条</span>
+        <div className="flex shrink-0 items-center gap-2">
+          <SearchForm q={q} basePath="/" hidden={{ topicId, tagId }} className="w-[220px]" />
+          <span className="chip num shrink-0">{items.length} 条</span>
+        </div>
       </header>
 
       <div className="hidden lg:block">
-        <FeedFilters topics={topics} topicId={topicId} tagId={tagId} />
+        <FeedFilters topics={topics} topicId={topicId} tagId={tagId} q={q} />
       </div>
 
       <div className="flex items-center justify-between py-2 lg:hidden">
@@ -104,14 +130,18 @@ export default function Home() {
         <span className="num text-[12px] text-ink-4">{items.length} 条</span>
       </div>
 
-      <ActiveFilterChips topics={topics} topicId={topicId} tagId={tagId} />
+      <ActiveFilterChips topics={topics} topicId={topicId} tagId={tagId} q={q} />
 
       {items.length === 0 ? (
         <div className="mt-1 lg:card">
           <EmptyState
-            title={filtered ? "当前筛选下还没有情报" : "还没有情报"}
+            title={feedEmptyTitle(q, filtered, "情报")}
             action={
-              filtered ? (
+              searching ? (
+                <Link to={feedHref(topicId, tagId, "/")} className={buttonClass("secondary")}>
+                  清除搜索
+                </Link>
+              ) : filtered ? (
                 <Link to="/" className={buttonClass("secondary")}>
                   清除筛选
                 </Link>
@@ -122,7 +152,11 @@ export default function Home() {
               )
             }
           >
-            {filtered ? "换一个主题或标签试试。" : "采集脚本推送后，条目会按采集日期出现在这里。"}
+            {searching
+              ? "换一个关键词，或清除搜索。"
+              : filtered
+                ? "换一个主题或标签试试。"
+                : "采集脚本推送后，条目会按采集日期出现在这里。"}
           </EmptyState>
         </div>
       ) : (

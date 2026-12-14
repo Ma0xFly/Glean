@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
-import { Link } from "react-router";
-import type { FeedItem, FeedTopic } from "../../../src/server/feed.ts";
+import { Form, Link } from "react-router";
+import { SEARCH_QUERY_MAX_LENGTH, type FeedItem, type FeedTopic } from "../../../src/server/feed.ts";
 import { IconCheck, IconChevronRight, IconClose } from "../icons";
 import {
   Engagement,
@@ -187,13 +187,20 @@ export function DayList<Item extends FeedItem>({
   );
 }
 
-/** 情报和精选共用筛选条；basePath 让链接留在当前页面而不是跳回首页。 */
-export function feedHref(topicId: number | null, tagId: number | null, basePath = "/"): string {
+/** 情报和精选共用筛选条；basePath 让链接留在当前页面而不是跳回首页，q 也随筛选链接保留。 */
+export function feedHref(topicId: number | null, tagId: number | null, basePath = "/", q = ""): string {
   const params = new URLSearchParams();
   if (topicId !== null) params.set("topicId", String(topicId));
   if (tagId !== null) params.set("tagId", String(tagId));
+  if (q !== "") params.set("q", q);
   const query = params.toString();
   return query ? `${basePath}?${query}` : basePath;
+}
+
+/** 三个列表的空状态共用一份标题分支：搜索无结果优先，不能把「没搜到」说成「筛选后没有」。 */
+export function feedEmptyTitle(q: string, filtered: boolean, noun: string): string {
+  if (q !== "") return filtered ? `当前筛选下没有找到「${q}」` : `没有找到「${q}」`;
+  return filtered ? `当前筛选下还没有${noun}` : `还没有${noun}`;
 }
 
 const PILL =
@@ -209,6 +216,67 @@ export function FilterPill({ to, active, children }: { to: string; active: boole
       }`}
     >
       {children}
+    </Link>
+  );
+}
+
+/**
+ * 搜索框是普通 GET 表单，链接可以收藏、刷新；hidden 带上当前筛选，提交搜索时不丢主题和标签。
+ * maxLength 和读取层共用同一个上限，避免输入框允许的值被 loader 悄悄截掉。
+ */
+export function SearchForm({
+  q,
+  basePath = "/",
+  hidden,
+  onSubmit,
+  autoFocus,
+  className = "",
+}: {
+  q: string;
+  basePath?: string;
+  hidden?: Record<string, string | number | null>;
+  onSubmit?: () => void;
+  autoFocus?: boolean;
+  className?: string;
+}) {
+  return (
+    <Form method="get" action={basePath} onSubmit={onSubmit} className={`flex items-center gap-1.5 ${className}`}>
+      {Object.entries(hidden ?? {}).map(([name, value]) =>
+        value === null || value === "" ? null : <input key={name} type="hidden" name={name} value={value} />,
+      )}
+      <input
+        // q 变化后重建输入框，让筛选链接带来的新值回填、清除搜索后清空。
+        key={q}
+        type="search"
+        name="q"
+        defaultValue={q}
+        maxLength={SEARCH_QUERY_MAX_LENGTH}
+        placeholder="搜索标题或简介"
+        aria-label="搜索标题或简介"
+        autoFocus={autoFocus}
+        className="h-8 min-w-0 flex-1 rounded-full border border-line bg-surface px-3 text-[13px] text-ink outline-none transition-colors placeholder:text-ink-4 focus:border-accent"
+      />
+      <button
+        type="submit"
+        className="h-8 shrink-0 rounded-full bg-bg-sunk px-3 text-[12.5px] font-medium text-ink-3 transition-colors hover:bg-bg-muted hover:text-ink"
+      >
+        搜索
+      </button>
+    </Form>
+  );
+}
+
+/** 搜索词和主题/标签一样做成可清除的胶囊；清除时保留其它筛选。 */
+export function SearchChip({ q, clearHref }: { q: string; clearHref: string }) {
+  return (
+    <Link
+      to={clearHref}
+      aria-label={`取消搜索：${q}`}
+      className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-[12.5px] font-medium text-accent"
+    >
+      {/* 上限 100 字的关键词也可能很长，胶囊不能把整行撑出屏幕。 */}
+      <span className="truncate">搜索：{q}</span>
+      <IconClose size={13} className="shrink-0" />
     </Link>
   );
 }
@@ -285,18 +353,20 @@ export function FeedFilters({
   topicId,
   tagId,
   basePath = "/",
+  q = "",
 }: {
   topics: FeedTopic[];
   topicId: number | null;
   tagId: number | null;
   basePath?: string;
+  q?: string;
 }) {
   return (
     <TagFilterRow
       topics={topics}
       topicId={topicId}
       tagId={tagId}
-      href={(nextTopicId, nextTagId) => feedHref(nextTopicId, nextTagId, basePath)}
+      href={(nextTopicId, nextTagId) => feedHref(nextTopicId, nextTagId, basePath, q)}
     />
   );
 }
@@ -307,21 +377,24 @@ export function ActiveFilterChips({
   topicId,
   tagId,
   basePath = "/",
+  q = "",
 }: {
   topics: FeedTopic[];
   topicId: number | null;
   tagId: number | null;
   basePath?: string;
+  q?: string;
 }) {
   const topic = topics.find((entry) => entry.id === topicId) ?? null;
   const tag = topics.flatMap((entry) => entry.tags).find((entry) => entry.id === tagId) ?? null;
-  if (!topic && !tag) return null;
+  const searching = q !== "";
+  if (!topic && !tag && !searching) return null;
 
   return (
     <div className="flex flex-wrap gap-2 py-2.5">
       {topic ? (
         <Link
-          to={feedHref(null, null, basePath)}
+          to={feedHref(null, null, basePath, q)}
           aria-label={`取消主题筛选：${topic.name}`}
           className="inline-flex min-h-8 items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-[12.5px] font-medium text-accent"
         >
@@ -331,7 +404,7 @@ export function ActiveFilterChips({
       ) : null}
       {tag ? (
         <Link
-          to={feedHref(topicId, null, basePath)}
+          to={feedHref(topicId, null, basePath, q)}
           aria-label={`取消标签筛选：${tag.name}`}
           className="inline-flex min-h-8 items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-[12.5px] font-medium text-accent"
         >
@@ -339,6 +412,7 @@ export function ActiveFilterChips({
           <IconClose size={13} />
         </Link>
       ) : null}
+      {searching ? <SearchChip q={q} clearHref={feedHref(topicId, tagId, basePath)} /> : null}
     </div>
   );
 }
@@ -378,6 +452,7 @@ function SheetTopicGroup({
   topicId,
   tagId,
   basePath,
+  q = "",
   expanded,
   rowRef,
   selectedTagRef,
@@ -388,6 +463,7 @@ function SheetTopicGroup({
   topicId: number | null;
   tagId: number | null;
   basePath: string;
+  q?: string;
   expanded: boolean;
   rowRef?: Ref<HTMLLIElement>;
   selectedTagRef: Ref<HTMLLIElement>;
@@ -399,7 +475,7 @@ function SheetTopicGroup({
     <li ref={rowRef}>
       <div className={`flex items-center rounded-tile ${active ? "bg-accent-soft" : ""}`}>
         <Link
-          to={feedHref(topic.id, null, basePath)}
+          to={feedHref(topic.id, null, basePath, q)}
           onClick={onClose}
           aria-current={active ? "true" : undefined}
           className={`flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 pl-3 pr-2 text-[14px] ${
@@ -421,13 +497,13 @@ function SheetTopicGroup({
       </div>
       {expanded ? (
         <ul className="pb-1 pl-3">
-          <SheetChoice to={feedHref(topic.id, null, basePath)} active={active && tagId === null} onClose={onClose}>
+          <SheetChoice to={feedHref(topic.id, null, basePath, q)} active={active && tagId === null} onClose={onClose}>
             全部标签
           </SheetChoice>
           {topic.tags.map((tag) => (
             <SheetChoice
               key={tag.id}
-              to={feedHref(topic.id, tag.id, basePath)}
+              to={feedHref(topic.id, tag.id, basePath, q)}
               active={tagId === tag.id}
               onClose={onClose}
               itemRef={tagId === tag.id ? selectedTagRef : undefined}
@@ -450,12 +526,14 @@ function SheetBody({
   topicId,
   tagId,
   basePath,
+  q = "",
   onClose,
 }: {
   topics: FeedTopic[];
   topicId: number | null;
   tagId: number | null;
   basePath: string;
+  q?: string;
   onClose: () => void;
 }) {
   const selectedTagTopicId =
@@ -472,7 +550,7 @@ function SheetBody({
     <div className="px-4 pt-2">
       <ul className="divide-y divide-line-soft">
         <SheetChoice
-          to={feedHref(null, null, basePath)}
+          to={feedHref(null, null, basePath, q)}
           active={topicId === null && tagId === null}
           onClose={onClose}
           itemRef={topicId === null && tagId === null ? selectedRef : undefined}
@@ -488,6 +566,7 @@ function SheetBody({
               topicId={topicId}
               tagId={tagId}
               basePath={basePath}
+              q={q}
               expanded={expanded === topic.id}
               rowRef={groupSelected && (tagId === null || topicId === null) ? selectedRef : undefined}
               selectedTagRef={selectedRef}
@@ -510,6 +589,7 @@ export function FeedFilterSheet({
   topicId,
   tagId,
   basePath = "/",
+  q = "",
 }: {
   open: boolean;
   onClose: () => void;
@@ -517,6 +597,7 @@ export function FeedFilterSheet({
   topicId: number | null;
   tagId: number | null;
   basePath?: string;
+  q?: string;
 }) {
   useEffect(() => {
     if (!open) return;
@@ -545,7 +626,7 @@ export function FeedFilterSheet({
           </button>
         </div>
 
-        <SheetBody topics={topics} topicId={topicId} tagId={tagId} basePath={basePath} onClose={onClose} />
+        <SheetBody topics={topics} topicId={topicId} tagId={tagId} basePath={basePath} q={q} onClose={onClose} />
       </div>
     </div>
   );

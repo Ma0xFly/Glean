@@ -2,7 +2,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react
 import { data, Link, redirect, useLoaderData, useRouteLoaderData } from "react-router";
 import { useState } from "react";
 import { getDatabase } from "../../src/server/database.ts";
-import { readWorthFeed } from "../../src/server/feed.ts";
+import { normalizeSearchQuery, readWorthFeed } from "../../src/server/feed.ts";
 import { readModelSettings } from "../../src/server/model-settings.ts";
 import { saveFeedbackSubmission } from "../../src/server/feedback.ts";
 import {
@@ -10,9 +10,12 @@ import {
   DayList,
   FeedFilterSheet,
   FeedFilters,
+  SearchForm,
+  feedEmptyTitle,
+  feedHref,
 } from "../components/feed/Feed";
 import { FeedbackForm } from "../components/feed/FeedbackForm";
-import { FilterBarButton, PhoneBar } from "../components/shell/SiteShell";
+import { FilterBarButton, PhoneBar, SearchBarButton } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
 import { EmptyState } from "../components/ui/Page";
 import { Wordmark } from "../components/Wordmark";
@@ -34,14 +37,16 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
   const topicId = optionalId(url.searchParams.get("topicId"));
   const tagId = optionalId(url.searchParams.get("tagId"));
+  const q = normalizeSearchQuery(url.searchParams.get("q"));
   const db = getDatabase();
   // 门槛也要显示在页面上，和列表筛选读同一份当前设置。
   const pickMinScore = readModelSettings(db).pickMinScore;
   return {
     topicId,
     tagId,
+    q,
     pickMinScore,
-    items: readWorthFeed(db, { topicId, tagId }),
+    items: readWorthFeed(db, { topicId, tagId, q }),
   };
 }
 
@@ -72,10 +77,12 @@ function TopicBadge({ topicName }: { topicName: string | null }) {
 }
 
 export default function Worth() {
-  const { items, topicId, tagId, pickMinScore } = useLoaderData<typeof loader>();
+  const { items, topicId, tagId, q, pickMinScore } = useLoaderData<typeof loader>();
   const topics = useRouteLoaderData<typeof rootLoader>("root")?.topics ?? [];
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const filtered = topicId !== null || tagId !== null;
+  const searching = q !== "";
 
   return (
     <div className="pb-6">
@@ -86,8 +93,23 @@ export default function Worth() {
           </Link>
         }
         title="精选"
-        actions={<FilterBarButton active={filtered} expanded={sheetOpen} onClick={() => setSheetOpen(true)} />}
+        actions={
+          <>
+            <SearchBarButton active={searching} expanded={searchOpen} onClick={() => setSearchOpen((open) => !open)} />
+            <FilterBarButton active={filtered} expanded={sheetOpen} onClick={() => setSheetOpen(true)} />
+          </>
+        }
       />
+      {searchOpen ? (
+        <SearchForm
+          q={q}
+          basePath="/worth"
+          hidden={{ topicId, tagId }}
+          autoFocus
+          onSubmit={() => setSearchOpen(false)}
+          className="w-full py-2 lg:hidden"
+        />
+      ) : null}
       <FeedFilterSheet
         open={sheetOpen}
         onClose={() => setSheetOpen(false)}
@@ -95,6 +117,7 @@ export default function Worth() {
         topicId={topicId}
         tagId={tagId}
         basePath="/worth"
+        q={q}
       />
 
       <header className="hidden items-end justify-between gap-4 pb-3 pt-1 lg:flex">
@@ -104,11 +127,14 @@ export default function Worth() {
             排序分达到 {pickMinScore} 分或你点过 👍 的条目，按采集日期分组，组内按排序分从高到低；评分占七成、新鲜度占三成。
           </p>
         </div>
-        <span className="chip num shrink-0">{items.length} 条</span>
+        <div className="flex shrink-0 items-center gap-2">
+          <SearchForm q={q} basePath="/worth" hidden={{ topicId, tagId }} className="w-[220px]" />
+          <span className="chip num shrink-0">{items.length} 条</span>
+        </div>
       </header>
 
       <div className="hidden lg:block">
-        <FeedFilters topics={topics} topicId={topicId} tagId={tagId} basePath="/worth" />
+        <FeedFilters topics={topics} topicId={topicId} tagId={tagId} basePath="/worth" q={q} />
       </div>
 
       <div className="flex items-center justify-between py-2 lg:hidden">
@@ -116,14 +142,18 @@ export default function Worth() {
         <span className="num text-[12px] text-ink-4">{items.length} 条</span>
       </div>
 
-      <ActiveFilterChips topics={topics} topicId={topicId} tagId={tagId} basePath="/worth" />
+      <ActiveFilterChips topics={topics} topicId={topicId} tagId={tagId} basePath="/worth" q={q} />
 
       {items.length === 0 ? (
         <div className="mt-1 lg:card">
           <EmptyState
-            title={filtered ? "当前筛选下还没有精选" : "还没有精选"}
+            title={feedEmptyTitle(q, filtered, "精选")}
             action={
-              filtered ? (
+              searching ? (
+                <Link to={feedHref(topicId, tagId, "/worth")} className={buttonClass("secondary")}>
+                  清除搜索
+                </Link>
+              ) : filtered ? (
                 <Link to="/worth" className={buttonClass("secondary")}>
                   清除筛选
                 </Link>
@@ -134,9 +164,11 @@ export default function Worth() {
               )
             }
           >
-            {filtered
-              ? "换一个主题或标签试试。"
-              : `排序分达到 ${pickMinScore} 分或你点过 👍 的条目会出现在这里。`}
+            {searching
+              ? "换一个关键词，或清除搜索。"
+              : filtered
+                ? "换一个主题或标签试试。"
+                : `排序分达到 ${pickMinScore} 分或你点过 👍 的条目会出现在这里。`}
           </EmptyState>
         </div>
       ) : (
