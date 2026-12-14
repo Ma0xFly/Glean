@@ -5,6 +5,7 @@ import test, { type TestContext } from "node:test";
 import { createRequestHandler, type ServerBuild } from "react-router";
 import { createServer } from "vite";
 import { seedJudgment, seedScreening, setFirstSeenAt, startTestServer, type TestServer } from "./helpers.ts";
+import type { FilterSheetRenderProps } from "./sheet-render.tsx";
 
 const TOKEN = "pages-test-token";
 
@@ -429,4 +430,117 @@ test("页面使用情报/精选/落选文案；精选门槛 75 进 74 不进、�
   const raisedMarkup = renderedMarkup(await (await fetch(`${server.baseUrl}/worth`)).text());
   assert.ok(!raisedMarkup.includes("七十五分条目"), "上调门槛后 75 分立即退出精选");
   assert.ok(raisedMarkup.includes("低分点赞条目"), "👍 条目不受门槛上调影响");
+});
+
+async function createTopic(server: TestServer, name: string): Promise<number> {
+  const response = await fetch(`${server.baseUrl}/api/admin/topics`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  assert.equal(response.status, 201);
+  return ((await response.json()) as { id: number }).id;
+}
+
+async function createTag(server: TestServer, topicId: number, name: string): Promise<number> {
+  const response = await fetch(`${server.baseUrl}/api/admin/tags`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ topicId, name }),
+  });
+  assert.equal(response.status, 201);
+  return ((await response.json()) as { id: number }).id;
+}
+
+test("筛选区的标签按主题分组，选中主题只留该组，侧栏主题链接留在当前页", async (t) => {
+  const server = await startPagesServer(t);
+  const ai = await createTopic(server, "AI 使用");
+  const omarchy = await createTopic(server, "Omarchy");
+  const fde = await createTag(server, ai, "FDE");
+  const agents = await createTag(server, ai, "多 agent 协作");
+  await createTag(server, omarchy, "插件生态");
+
+  const groupLabels = (markup: string): string[] =>
+    [...markup.matchAll(/role="group" aria-label="([^"]+) 标签"/g)].map((match) => match[1]!);
+
+  const home = renderedMarkup(await (await fetch(`${server.baseUrl}/`)).text());
+  assert.deepEqual(groupLabels(home), ["AI 使用", "Omarchy"], "未选主题时每个有标签的主题一组");
+  assert.ok(home.includes(">FDE<") && home.includes(">多 agent 协作<") && home.includes(">插件生态<"));
+  assert.ok(!home.includes("AI 使用 · FDE"), "分组标题已经给出主题，标签不再带前缀");
+  assert.ok(!home.includes(">主题</span>"), "顶部不再有主题胶囊行");
+  assert.ok(home.includes(`href="/?topicId=${ai}&amp;tagId=${fde}"`), "未选主题时点标签还会带上它所属的主题");
+  assert.ok(home.includes(`href="/?topicId=${ai}"`), "侧栏主题链接保留情报页");
+
+  const selected = renderedMarkup(
+    await (await fetch(`${server.baseUrl}/?topicId=${ai}&tagId=${fde}`)).text(),
+  );
+  assert.deepEqual(groupLabels(selected), [], "选中主题后不再按主题分组");
+  assert.ok(selected.includes(">FDE<") && selected.includes(">多 agent 协作<"));
+  assert.ok(!selected.includes(">插件生态<"), "选中主题后只渲染该主题的标签");
+  assert.ok(selected.includes(`href="/?topicId=${ai}&amp;tagId=${fde}"`), "标签链接保留主题");
+  assert.ok(selected.includes(`href="/?topicId=${ai}&amp;tagId=${agents}"`));
+  assert.ok(selected.includes(`href="/?topicId=${ai}"`), "点主题只清标签");
+
+  const worth = renderedMarkup(await (await fetch(`${server.baseUrl}/worth`)).text());
+  assert.deepEqual(groupLabels(worth), ["AI 使用", "Omarchy"], "精选页同样分组");
+  assert.ok(worth.includes(`href="/worth?topicId=${omarchy}"`), "侧栏主题链接保留精选页");
+  const worthSelected = renderedMarkup(
+    await (await fetch(`${server.baseUrl}/worth?topicId=${ai}`)).text(),
+  );
+  assert.ok(worthSelected.includes(">FDE<") && !worthSelected.includes(">插件生态<"), "精选页随主题收窄标签");
+
+  const rejected = renderedMarkup(await (await fetch(`${server.baseUrl}/rejected`)).text());
+  assert.deepEqual(groupLabels(rejected), ["AI 使用", "Omarchy"], "落选页同样分组");
+  assert.ok(rejected.includes(`href="/rejected?topicId=${omarchy}"`), "侧栏主题链接保留落选页");
+  const rejectedSelected = renderedMarkup(
+    await (await fetch(`${server.baseUrl}/rejected?topicId=${ai}&tagId=${fde}`)).text(),
+  );
+  assert.ok(rejectedSelected.includes(">FDE<") && !rejectedSelected.includes(">插件生态<"), "落选页随主题收窄标签");
+  assert.ok(rejectedSelected.includes(`href="/rejected?topicId=${ai}&amp;tagId=${fde}"`));
+  const rejectedTagOnly = renderedMarkup(
+    await (await fetch(`${server.baseUrl}/rejected?tagId=${fde}`)).text(),
+  );
+  assert.ok(
+    rejectedTagOnly.includes(`href="/rejected?tagId=${agents}"`),
+    "落选页未选主题时点标签不额外收窄主题",
+  );
+  const clearTagLink = rejectedTagOnly.match(/<a[^>]*href="\/rejected"[^>]*>全部标签<\/a>/)?.[0];
+  assert.ok(clearTagLink, "选了标签后仍有「全部标签」可以清除");
+  const rejectedReason = renderedMarkup(
+    await (await fetch(`${server.baseUrl}/rejected?reason=blocked`)).text(),
+  );
+  assert.ok(
+    rejectedReason.includes(`href="/rejected?reason=blocked&amp;topicId=${ai}"`),
+    "侧栏切主题时保留落选页的原因筛选",
+  );
+});
+
+test("手机筛选面板按主题折叠，默认展开当前主题", async (t) => {
+  const vite = await createServer({ server: { middlewareMode: true }, appType: "custom", logLevel: "silent" });
+  t.after(() => vite.close());
+  // 面板必须和 Router、渲染器走同一份 Vite 模块图，静态 import 会拿到另一份 React context。
+  const { renderFilterSheet } = (await vite.ssrLoadModule("/test/sheet-render.tsx")) as {
+    renderFilterSheet: (props: FilterSheetRenderProps) => string;
+  };
+
+  const topics = [
+    { id: 1, name: "AI 使用", tags: [{ id: 11, name: "FDE" }, { id: 12, name: "多 agent 协作" }] },
+    { id: 2, name: "Omarchy", tags: [{ id: 21, name: "插件生态" }] },
+  ];
+  const render = (topicId: number | null, tagId: number | null): string =>
+    renderFilterSheet({ topics, topicId, tagId });
+
+  const current = render(1, null);
+  assert.ok(current.includes(">AI 使用</h3>") && current.includes(">Omarchy</h3>"), "每个主题是分组标题");
+  assert.ok(current.includes(">FDE<") && current.includes(">多 agent 协作<"));
+  assert.ok(!current.includes(">插件生态<"), "未选中的主题默认收起");
+  assert.ok(current.includes('aria-label="收起 AI 使用 的标签"'));
+
+  const none = render(null, null);
+  assert.ok(!none.includes(">FDE<") && !none.includes(">插件生态<"), "未选主题时全部收起");
+  assert.ok(none.includes('aria-label="展开 AI 使用 的标签"'));
+
+  const tagOnly = render(null, 21);
+  assert.ok(tagOnly.includes(">插件生态<"), "只带 tagId 时展开标签所属主题");
+  assert.ok(tagOnly.includes('aria-label="收起 Omarchy 的标签"'));
 });
