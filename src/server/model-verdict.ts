@@ -36,6 +36,8 @@ export interface ModelJudgment {
 export interface ModelVerdict {
   screening: ModelScreening | null;
   judgment: ModelJudgment | null;
+  /** 初筛当前通过（广告概率低于阈值且主题非空）；广告、没有主题或还没有初筛时为 false。 */
+  screeningPassed: boolean;
   /** 初筛三项和打分都过当前达标线；没有完整判断时为 false。 */
   thresholdPassed: boolean;
   /** 广告概率达到阈值、没有主题，或打分低于当前达标线；没有初筛时为 false。 */
@@ -120,6 +122,11 @@ function screeningRejectionDetail(
   return failures.length ? failures.join(" 或 ") : null;
 }
 
+/** 初筛是否通过：广告概率低于当前阈值且选出了主题。初筛门槛只在这里定义一份。 */
+function screeningPasses(screening: ModelScreening, settings: ModelSettings): boolean {
+  return screening.isAd < settings.isAdMax && screening.topicId !== null;
+}
+
 function isThresholdPassed(
   screening: ModelScreening | null,
   judgment: ModelJudgment | null,
@@ -127,8 +134,7 @@ function isThresholdPassed(
 ): boolean {
   return (
     screening !== null &&
-    screening.isAd < settings.isAdMax &&
-    screening.topicId !== null &&
+    screeningPasses(screening, settings) &&
     judgment !== null &&
     judgment.interestFit >= settings.fitMin &&
     judgment.actionability >= settings.actionableMin
@@ -164,6 +170,7 @@ function emptyVerdict(): ModelVerdict {
   return {
     screening: null,
     judgment: null,
+    screeningPassed: false,
     thresholdPassed: false,
     modelRejected: false,
     rejectionDetail: null,
@@ -279,6 +286,7 @@ export function readModelVerdicts(
     result.set(itemId, {
       screening,
       judgment,
+      screeningPassed: screeningPasses(screening, settings),
       thresholdPassed: isThresholdPassed(screening, judgment, settings),
       modelRejected: rejectionDetail !== null,
       rejectionDetail,

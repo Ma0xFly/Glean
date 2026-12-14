@@ -7,6 +7,7 @@ import {
   storedRejectionDetail,
   type ModelJudgment,
   type ModelScreening,
+  type ModelVerdict,
 } from "./model-verdict.ts";
 
 /** 信源和采集方式的取值由入库接口约束，这里保留原始字符串，展示层负责中文名。 */
@@ -41,7 +42,7 @@ export interface FeedItem {
   summary: string | null;
   /** 当前内容哈希对应的中文推荐理由；还没生成或内容更新后为 null。 */
   recommendation: string | null;
-  /** 会不会生成推荐理由：候选只取没被规则、数字筛选或 👎 淘汰的条目，其余永远不会有。 */
+  /** 会不会生成推荐理由：等于「会进打分」——没被条目层淘汰，且还没初筛或初筛通过。 */
   recommendable: boolean;
   engagement: Record<string, unknown> | null;
   tags: FeedTag[];
@@ -192,6 +193,7 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
         topics.get(row.id) ?? null,
         verdicts.get(row.id)?.score ?? 0,
         recommendations.get(row.id) ?? null,
+        isRecommendable(row, verdicts.get(row.id)),
       ),
     );
 }
@@ -242,17 +244,19 @@ export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
   const topics = readEffectiveTopics(db, rows, verdicts, tags);
   const items: LikedFeedItem[] = [];
   for (const row of rows) {
+    const verdict = verdicts.get(row.id);
     const feedbackUp = row.feedback_verdict === "up";
     // 有 👍 的条目即使没有判断或未达标也留在值得读；其余要靠当前达标线。
-    if (!feedbackUp && !(verdicts.get(row.id)?.thresholdPassed ?? false)) continue;
+    if (!feedbackUp && !(verdict?.thresholdPassed ?? false)) continue;
     if (!matchesTopic(topics.get(row.id), filter.topicId)) continue;
     items.push({
       ...toFeedItem(
         row,
         tags.get(row.id) ?? [],
         topics.get(row.id) ?? null,
-        verdicts.get(row.id)?.score ?? 0,
+        verdict?.score ?? 0,
         recommendations.get(row.id) ?? null,
+        isRecommendable(row, verdict),
       ),
       feedback:
         feedbackUp && row.feedback_created_at !== null
@@ -328,6 +332,7 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
         topics.get(row.id) ?? null,
         verdict?.score ?? 0,
         recommendations.get(row.id) ?? null,
+        isRecommendable(row, verdict),
       ),
       rejectionReason,
       screening: verdict?.screening ?? null,
@@ -367,7 +372,14 @@ export function readItemDetail(db: DatabaseSync, id: number): FeedItemDetail | n
   const settings = readModelSettings(db);
 
   return {
-    ...toFeedItem(row, tags, topic, verdict.score, readRecommendations(db, [id]).get(id) ?? null),
+    ...toFeedItem(
+      row,
+      tags,
+      topic,
+      verdict.score,
+      readRecommendations(db, [id]).get(id) ?? null,
+      isRecommendable(row, verdict),
+    ),
     content: row.content,
     transcript: row.transcript,
     feedback: feedback
@@ -554,12 +566,24 @@ function readRecommendations(db: DatabaseSync, itemIds: readonly number[]): Map<
   return result;
 }
 
+/**
+ * 推荐理由在打分调用里一起生成，所以「会不会有推荐理由」等同于「会不会进打分」：
+ * 没被条目层淘汰，且还没初筛或初筛已通过。初筛门槛读 ModelVerdict，不在 feed 里另写一份；
+ * 被初筛挡掉的条目永远不会有理由，前端不该显示「正在生成」。
+ */
+function isRecommendable(row: FeedRow, verdict: ModelVerdict | undefined): boolean {
+  if (row.rejection_reason !== null) return false;
+  if (!verdict || verdict.screening === null) return true;
+  return verdict.screeningPassed;
+}
+
 function toFeedItem(
   row: FeedRow,
   tags: FeedTag[],
   topic: TopicRef | null,
   score: number,
   recommendation: string | null,
+  recommendable: boolean,
 ): FeedItem {
   return {
     id: row.id,
@@ -573,7 +597,7 @@ function toFeedItem(
     publishedAt: row.published_at,
     summary: row.summary,
     recommendation,
-    recommendable: row.rejection_reason === null,
+    recommendable,
     engagement: parseJsonObject(row.engagement),
     tags,
     topicId: topic?.id ?? null,
