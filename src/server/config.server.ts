@@ -29,6 +29,15 @@ const topicUpdateSchema = z.object({
   interestProfile: z.string().max(20_000, "兴趣画像最长 20000 个字").optional(),
 });
 
+/** 定时任务写画像只接受这段文本：去首尾空白后 1–2000 字，空画像和超长正文都不进提示词。 */
+const topicProfileSchema = z.object({
+  interestProfile: z
+    .string({ error: "兴趣画像必须是字符串" })
+    .trim()
+    .min(1, "兴趣画像不能为空")
+    .max(2_000, "兴趣画像最长 2000 个字"),
+});
+
 const tagCreateSchema = z.object({
   topicId: idSchema,
   name: z.string().trim().min(1, "标签名称不能为空").max(100, "标签名称最长 100 个字"),
@@ -152,6 +161,14 @@ export interface TopicConfig {
   interestProfile: string;
   interestProfileVersion: number;
   tags: TagConfig[];
+}
+
+/** 画像 JSON 接口的返回形状：定时任务不关心标签，只拿画像版本。 */
+export interface TopicProfile {
+  id: number;
+  name: string;
+  interestProfile: string;
+  interestProfileVersion: number;
 }
 
 export interface KeywordConfig {
@@ -492,6 +509,14 @@ export function createTopic(db: DatabaseSync, input: unknown): TopicConfig {
   }
 }
 
+/**
+ * 兴趣画像变了就升版本：模型判断要记下用的是哪一版画像（spec「模型判断」）。
+ * 后台表单和画像 JSON 接口共用这一处，避免两条写入路径对「内容相同」的判断漂移。
+ */
+function nextInterestProfileVersion(currentProfile: string, currentVersion: number, nextProfile: string): number {
+  return nextProfile === currentProfile ? currentVersion : currentVersion + 1;
+}
+
 export function updateTopic(db: DatabaseSync, id: number, input: unknown): TopicConfig {
   const data = parse(topicUpdateSchema, input);
   const current = db
@@ -501,8 +526,7 @@ export function updateTopic(db: DatabaseSync, id: number, input: unknown): Topic
 
   const name = data.name ?? current.name;
   const interestProfile = data.interestProfile ?? current.interest_profile;
-  // 兴趣画像变了就升版本：模型判断要记下用的是哪一版画像（spec「模型判断」）。
-  const version = interestProfile === current.interest_profile ? current.interest_profile_version : current.interest_profile_version + 1;
+  const version = nextInterestProfileVersion(current.interest_profile, current.interest_profile_version, interestProfile);
   try {
     db.prepare(
       `UPDATE topics
@@ -514,6 +538,50 @@ export function updateTopic(db: DatabaseSync, id: number, input: unknown): Topic
     translateSqliteError(error);
   }
   return readTopic(db, id)!;
+}
+
+/** 只给定时任务需要的字段；按 id 升序，顺序和后台配置快照一致。 */
+export function readTopicProfiles(db: DatabaseSync): TopicProfile[] {
+  const rows = db
+    .prepare("SELECT id, name, interest_profile, interest_profile_version FROM topics ORDER BY id")
+    .all() as unknown as TopicRow[];
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    interestProfile: row.interest_profile,
+    interestProfileVersion: row.interest_profile_version,
+  }));
+}
+
+/**
+ * 只改兴趣画像，校验比后台表单严（去空白后 1–2000 字），版本规则仍与表单共用。
+ *
+ * 边界：版本一变，初筛身份里的「全部主题画像指纹」就变了（ADR 0001 §2），
+ * 所有主题的存量条目都会重新初筛；属于该主题的条目随后重新打分。定时任务每次写入
+ * 都要按库里的条目量评估这波模型调用，不要在高频循环里反复写不同内容。
+ */
+export function updateTopicProfile(db: DatabaseSync, id: number, input: unknown): TopicProfile {
+  const data = parse(topicProfileSchema, input);
+  const current = db
+    .prepare("SELECT id, name, interest_profile, interest_profile_version FROM topics WHERE id = ?")
+    .get(id) as unknown as TopicRow | undefined;
+  if (!current) throw new ConfigError(404, "主题不存在");
+
+  const version = nextInterestProfileVersion(current.interest_profile, current.interest_profile_version, data.interestProfile);
+  // 存 trim 后的文本：首尾空白不影响模型判断，存原样会让「内容相同」跟着空白变化。
+  db.prepare(
+    `UPDATE topics
+     SET interest_profile = ?, interest_profile_version = ?,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+     WHERE id = ?`,
+  ).run(data.interestProfile, version, id);
+
+  return {
+    id: current.id,
+    name: current.name,
+    interestProfile: data.interestProfile,
+    interestProfileVersion: version,
+  };
 }
 
 function readTopic(db: DatabaseSync, id: number): TopicConfig | undefined {
@@ -810,6 +878,24 @@ export function registerConfigRoutes(app: Hono, db: DatabaseSync): void {
   });
 
   admin.get("/config", (c) => c.json(readConfigSnapshot(db)));
+
+  admin.get("/topics", (c) => c.json(readTopicProfiles(db)));
+  // 画像接口沿用模型设置接口的 { error, message } 形状，定时脚本可按 error 区分参数问题和主题不存在。
+  admin.put("/topics/:id/profile", async (c) => {
+    const body = await readJsonBody(c);
+    if (!body.ok) return badRequest(c, "请求体必须是 JSON");
+    try {
+      return c.json(updateTopicProfile(db, parseId(c.req.param("id")), body.value));
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        return c.json(
+          { error: error.status === 404 ? "not_found" : "invalid_request", message: error.message },
+          error.status,
+        );
+      }
+      throw error;
+    }
+  });
 
   admin.post("/topics", jsonRoute((c, input) => c.json(createTopic(db, input), 201)));
   admin.patch("/topics/:id", jsonRoute((c, input) => c.json(updateTopic(db, parseId(c.req.param("id")), input))));

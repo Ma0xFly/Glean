@@ -28,6 +28,13 @@ interface AdminConfig {
   settings: { xSearchIntervalSeconds: number; xKeywordLimit: number };
 }
 
+interface TopicProfile {
+  id: number;
+  name: string;
+  interestProfile: string;
+  interestProfileVersion: number;
+}
+
 interface IngestConfig {
   keywords: {
     keywordId: number;
@@ -123,6 +130,76 @@ test("主题、标签、关键词可以增删改，B站默认值生效", async (
   const empty = await adminJson<AdminConfig>(server, "GET", "/config");
   assert.deepEqual(empty.topics, []);
   assert.deepEqual(empty.keywords, []);
+});
+
+test("主题画像 JSON 接口可读回，版本只随内容变化", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const first = await createTopic(server, "AI 使用", "关心可落地的用法");
+  const second = await createTopic(server, "Omarchy");
+
+  const listed = await adminJson<TopicProfile[]>(server, "GET", "/topics");
+  assert.deepEqual(listed, [
+    { id: first, name: "AI 使用", interestProfile: "关心可落地的用法", interestProfileVersion: 0 },
+    { id: second, name: "Omarchy", interestProfile: "", interestProfileVersion: 0 },
+  ]);
+
+  const written = await adminJson<TopicProfile>(server, "PUT", `/topics/${first}/profile`, {
+    interestProfile: "  更关心能直接照做的步骤  ",
+  });
+  assert.equal(written.interestProfile, "更关心能直接照做的步骤", "首尾空白不入库");
+  assert.equal(written.interestProfileVersion, 1);
+  assert.equal(written.name, "AI 使用");
+
+  const unchanged = await adminJson<TopicProfile>(server, "PUT", `/topics/${first}/profile`, {
+    interestProfile: "更关心能直接照做的步骤",
+  });
+  assert.equal(unchanged.interestProfileVersion, 1, "内容相同不升版本");
+
+  const changed = await adminJson<TopicProfile>(server, "PUT", `/topics/${first}/profile`, {
+    interestProfile: "更关心能直接照做的步骤，以及踩坑记录",
+  });
+  assert.equal(changed.interestProfileVersion, 2);
+  assert.equal(changed.interestProfile, "更关心能直接照做的步骤，以及踩坑记录");
+
+  const reread = await adminJson<TopicProfile[]>(server, "GET", "/topics");
+  assert.equal(reread[0]!.interestProfileVersion, 2);
+  assert.equal(reread[0]!.interestProfile, "更关心能直接照做的步骤，以及踩坑记录");
+
+  // 边界：去空白后 1 字通过、2000 字通过、2001 字和纯空白 400。
+  const oneChar = await adminJson<TopicProfile>(server, "PUT", `/topics/${second}/profile`, { interestProfile: " 关 " });
+  assert.equal(oneChar.interestProfile, "关");
+  assert.equal(oneChar.interestProfileVersion, 1);
+
+  const maxLength = await adminJson<TopicProfile>(server, "PUT", `/topics/${second}/profile`, {
+    interestProfile: "字".repeat(2000),
+  });
+  assert.equal(maxLength.interestProfile.length, 2000);
+  assert.equal(maxLength.interestProfileVersion, 2);
+
+  const tooLong = await admin(server, "PUT", `/topics/${second}/profile`, { interestProfile: "字".repeat(2001) });
+  assert.equal(tooLong.status, 400);
+  assert.deepEqual(Object.keys((await tooLong.json()) as object).sort(), ["error", "message"]);
+
+  const blank = await admin(server, "PUT", `/topics/${second}/profile`, { interestProfile: "   " });
+  assert.equal(blank.status, 400);
+
+  const notString = await admin(server, "PUT", `/topics/${second}/profile`, { interestProfile: 42 });
+  assert.equal(notString.status, 400);
+
+  const missingTopic = await admin(server, "PUT", "/topics/9999/profile", { interestProfile: "画像" });
+  assert.equal(missingTopic.status, 404);
+
+  // 后台表单路径仍走同一段版本规则。
+  const formUpdate = await adminJson<{ interestProfile: string; interestProfileVersion: number }>(
+    server,
+    "PATCH",
+    `/topics/${second}`,
+    { interestProfile: "表单保存的画像" },
+  );
+  assert.equal(formUpdate.interestProfile, "表单保存的画像");
+  assert.equal(formUpdate.interestProfileVersion, 3);
 });
 
 test("X 关键词的点赞下限和日期可以留空，也可以填值", async (t) => {
