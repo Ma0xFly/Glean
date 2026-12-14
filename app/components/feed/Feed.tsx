@@ -7,6 +7,7 @@ import {
   ItemTags,
   formatBeijingClock,
   formatBeijingTime,
+  scorePercent,
   sourceLabel,
 } from "../../routes/feed-view";
 
@@ -104,6 +105,7 @@ function TimelineSlot({ at, children }: { at: string | null; children: ReactNode
 
 function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode; badge?: ReactNode }) {
   const publishedAt = formatBeijingTime(item.publishedAt);
+  const percent = scorePercent(item.score);
   return (
     <article className="relative min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4">
       <header className="flex min-h-[22px] items-center gap-2 text-[12.5px] leading-[18px] text-ink-4">
@@ -140,6 +142,14 @@ function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode;
       ) : null}
 
       <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        {percent !== null ? (
+          <span
+            title={`排序分 ${percent} / 100`}
+            className="num inline-flex h-[22px] shrink-0 items-center rounded-full bg-accent-soft px-2 text-[11.5px] font-semibold text-accent"
+          >
+            {percent} 分
+          </span>
+        ) : null}
         <ItemTags tags={item.tags} />
         <Engagement data={item.engagement} className="ml-auto" />
       </div>

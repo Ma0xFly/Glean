@@ -16,6 +16,7 @@ import {
   conditionEntries,
   formatBeijingTime,
   rejectionReasonLabel,
+  scorePercent,
   sourceLabel,
 } from "./feed-view";
 
@@ -72,6 +73,7 @@ function TextSection({ title, text, missing }: { title: string; text: string | n
  */
 function ModelSection({ item }: { item: FeedItemDetail }) {
   const { screening, judgment, threshold } = item;
+  const percent = scorePercent(item.score);
   const topicKey = screening?.topicId == null ? "none" : `topic:${screening.topicId}`;
   const topicProbability = screening ? screening.topicProbabilities[topicKey] : undefined;
 
@@ -155,7 +157,13 @@ function ModelSection({ item }: { item: FeedItemDetail }) {
           <span className={`ml-1 font-medium ${threshold.passed ? "text-ok" : "text-hot"}`}>
             {threshold.passed ? "已达标" : "未达标"}
           </span>
-          ，排序分 <span className="num">{item.score.toFixed(4)}</span>。
+          {percent === null ? (
+            <>，还没有打分。</>
+          ) : (
+            <>
+              ，排序分 <span className="num">{percent} / 100</span>。
+            </>
+          )}
         </p>
         {item.rejectionDetail ? <p className="mt-1 text-hot">落选原因：{item.rejectionDetail}</p> : null}
       </div>

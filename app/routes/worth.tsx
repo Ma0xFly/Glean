@@ -55,18 +55,13 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 /**
- * 排序分保留两位小数方便横向比较；归属主题单独一颗胶囊。
+ * 归属主题单独一颗胶囊，分数统一交给共用卡片的 FeedCard 显示，避免两处口径不一致。
  * 没有初筛也没有标签时显示「未归主题」，不硬凑一个主题。
  */
-function WorthBadges({ score, topicName }: { score: number; topicName: string | null }) {
+function TopicBadge({ topicName }: { topicName: string | null }) {
   return (
-    <span className="flex shrink-0 items-center gap-1.5">
-      <span className="num inline-flex h-[22px] items-center rounded-full bg-accent-soft px-2 text-[11.5px] font-semibold text-accent">
-        分 {score.toFixed(2)}
-      </span>
-      <span className="inline-flex h-[22px] max-w-[9em] items-center truncate rounded-full bg-bg-sunk px-2 text-[11.5px] text-ink-3 ring-1 ring-inset ring-line-soft">
-        {topicName ?? "未归主题"}
-      </span>
+    <span className="inline-flex h-[22px] max-w-[9em] shrink-0 items-center truncate rounded-full bg-bg-sunk px-2 text-[11.5px] text-ink-3 ring-1 ring-inset ring-line-soft">
+      {topicName ?? "未归主题"}
     </span>
   );
 }
@@ -140,7 +135,7 @@ export default function Worth() {
       ) : (
         <FeedList
           items={items}
-          badge={(item) => <WorthBadges score={item.score} topicName={item.topicName} />}
+          badge={(item) => <TopicBadge topicName={item.topicName} />}
           footer={(item) => (
             <FeedbackForm
               itemId={item.id}

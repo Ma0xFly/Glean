@@ -26,6 +26,16 @@ export function rejectionReasonLabel(reason: string): string {
   return REJECTION_REASON_LABELS[reason] ?? reason;
 }
 
+/**
+ * 排序分是 0–1 的小数，界面统一显示成 0–100 的整数，卡片和详情共用同一口径。
+ * 没有打分（null）时返回 null，调用方据此隐藏分数而不是显示 0 分。
+ * 发布时间晚于当前时间等边界会让原始分略高于 1，夹在 0–100 避免出现 101 分。
+ */
+export function scorePercent(score: number | null): number | null {
+  if (score === null) return null;
+  return Math.min(100, Math.max(0, Math.round(score * 100)));
+}
+
 const COLLECTION_METHOD_LABELS: Record<string, string> = {
   keyword: "按关键词搜索",
   account: "按账号取最近发帖",

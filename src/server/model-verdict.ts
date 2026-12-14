@@ -44,8 +44,8 @@ export interface ModelVerdict {
   modelRejected: boolean;
   /** 仅 modelRejected 时有值；有 items.rejection_reason 时读取层优先用那一侧的中文原因。 */
   rejectionDetail: string | null;
-  /** 排序分；没有打分时为 0。与排序权重、半衰期和当前时间一起计算。 */
-  score: number;
+  /** 排序分；还没有打分（没有 judgment）时为 null。与排序权重、半衰期和当前时间一起计算。 */
+  score: number | null;
 }
 
 interface ScreeningJoinRow {
@@ -174,7 +174,7 @@ function emptyVerdict(): ModelVerdict {
     thresholdPassed: false,
     modelRejected: false,
     rejectionDetail: null,
-    score: 0,
+    score: null,
   };
 }
 
@@ -290,13 +290,16 @@ export function readModelVerdicts(
       thresholdPassed: isThresholdPassed(screening, judgment, settings),
       modelRejected: rejectionDetail !== null,
       rejectionDetail,
-      score: computeItemScore(
-        judgment,
-        itemTime?.published_at ?? null,
-        itemTime?.first_seen_at ?? "",
-        settings,
-        nowMs,
-      ),
+      // 没有 judgment 就没有分数；不能用 0 代替，否则前端会把未打分的条目显示成 0 分。
+      score: judgment
+        ? computeItemScore(
+            judgment,
+            itemTime?.published_at ?? null,
+            itemTime?.first_seen_at ?? "",
+            settings,
+            nowMs,
+          )
+        : null,
     });
   }
   return result;

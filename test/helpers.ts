@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { getRequestListener } from "@hono/node-server";
 import { createApp } from "../src/server/app.ts";
 import { openDatabase } from "../src/server/db.ts";
@@ -24,6 +25,63 @@ export interface StartTestServerOptions {
   model?: Omit<ModelRunnerOptions, "db">;
   /** 用已有数据库启动（评测测试先造样本再经接口读设置）；不传就新建临时库。 */
   dbPath?: string;
+}
+
+/** 直接打开同一临时库做测试数据准备；写连接用完即关，避免和服务的连接互相卡住。 */
+export function withDb<T>(server: TestServer, work: (db: DatabaseSync) => T): T {
+  const db = new DatabaseSync(server.dbPath);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    return work(db);
+  } finally {
+    db.close();
+  }
+}
+
+export interface SeededScreening {
+  isAd?: number;
+  actionable?: number;
+  topicId: number | null;
+}
+
+/** 直接造模型结论，用来测“读取时按当前设置解释”，不经过 runner。 */
+export function seedScreening(server: TestServer, itemId: number, screening: SeededScreening): void {
+  withDb(server, (db) => {
+    const row = db.prepare("SELECT content_hash FROM items WHERE id = ?").get(itemId) as { content_hash: string };
+    const probabilities =
+      screening.topicId === null ? { none: 1 } : { [`topic:${screening.topicId}`]: 0.9, none: 0.1 };
+    db.prepare(
+      `INSERT INTO model_screenings
+         (item_id, content_hash, is_ad, has_actionable_steps, topic_id, topic_probabilities,
+          topic_confidence, prompt_version, interest_profiles_version, model)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'seeded', 'screening-test')`,
+    ).run(
+      itemId,
+      row.content_hash,
+      screening.isAd ?? 0.1,
+      screening.actionable ?? 0.8,
+      screening.topicId,
+      JSON.stringify(probabilities),
+      0.8,
+    );
+  });
+}
+
+export function seedJudgment(
+  server: TestServer,
+  itemId: number,
+  topicId: number,
+  scores: { fit?: number; actionable?: number } = {},
+): void {
+  withDb(server, (db) => {
+    const row = db.prepare("SELECT content_hash FROM items WHERE id = ?").get(itemId) as { content_hash: string };
+    db.prepare(
+      `INSERT INTO model_judgments
+         (item_id, topic_id, content_hash, interest_fit, actionability, is_ad, reason, highlights,
+          prompt_version, interest_profile_version, model)
+       VALUES (?, ?, ?, ?, ?, 0, '测试理由', '测试要点', 1, 0, 'scoring-test')`,
+    ).run(itemId, topicId, row.content_hash, scores.fit ?? 2, scores.actionable ?? 1);
+  });
 }
 
 /** 每个测试文件拿自己的临时数据库和临时端口，互不影响。 */
