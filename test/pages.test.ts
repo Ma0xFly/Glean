@@ -5,17 +5,12 @@ import test, { type TestContext } from "node:test";
 import { createRequestHandler, type ServerBuild } from "react-router";
 import { createServer } from "vite";
 import { seedJudgment, seedScreening, setFirstSeenAt, startTestServer, type TestServer } from "./helpers.ts";
+import type { FilterSheetRenderProps } from "./sheet-render.tsx";
 
 const TOKEN = "pages-test-token";
 
 interface IngestResponse {
   results: { id: number | null }[];
-}
-
-interface FilterSheetRenderProps {
-  topics: { id: number; name: string; tags: { id: number; name: string }[] }[];
-  topicId: number | null;
-  tagId: number | null;
 }
 
 /** 页面 SSR 会把 loader 数据嵌进 <script>；这里只看真正渲染出来的标记。 */
@@ -473,6 +468,7 @@ test("筛选区的标签按主题分组，选中主题只留该组，侧栏主�
   assert.ok(home.includes(">FDE<") && home.includes(">多 agent 协作<") && home.includes(">插件生态<"));
   assert.ok(!home.includes("AI 使用 · FDE"), "分组标题已经给出主题，标签不再带前缀");
   assert.ok(!home.includes(">主题</span>"), "顶部不再有主题胶囊行");
+  assert.ok(home.includes(`href="/?topicId=${ai}&amp;tagId=${fde}"`), "未选主题时点标签还会带上它所属的主题");
   assert.ok(home.includes(`href="/?topicId=${ai}"`), "侧栏主题链接保留情报页");
 
   const selected = renderedMarkup(
@@ -501,6 +497,15 @@ test("筛选区的标签按主题分组，选中主题只留该组，侧栏主�
   );
   assert.ok(rejectedSelected.includes(">FDE<") && !rejectedSelected.includes(">插件生态<"), "落选页随主题收窄标签");
   assert.ok(rejectedSelected.includes(`href="/rejected?topicId=${ai}&amp;tagId=${fde}"`));
+  const rejectedTagOnly = renderedMarkup(
+    await (await fetch(`${server.baseUrl}/rejected?tagId=${fde}`)).text(),
+  );
+  assert.ok(
+    rejectedTagOnly.includes(`href="/rejected?tagId=${agents}"`),
+    "落选页未选主题时点标签不额外收窄主题",
+  );
+  const clearTagLink = rejectedTagOnly.match(/<a[^>]*href="\/rejected"[^>]*>全部标签<\/a>/)?.[0];
+  assert.ok(clearTagLink, "选了标签后仍有「全部标签」可以清除");
   const rejectedReason = renderedMarkup(
     await (await fetch(`${server.baseUrl}/rejected?reason=blocked`)).text(),
   );
@@ -534,4 +539,8 @@ test("手机筛选面板按主题折叠，默认展开当前主题", async (t) =
   const none = render(null, null);
   assert.ok(!none.includes(">FDE<") && !none.includes(">插件生态<"), "未选主题时全部收起");
   assert.ok(none.includes('aria-label="展开 AI 使用 的标签"'));
+
+  const tagOnly = render(null, 21);
+  assert.ok(tagOnly.includes(">插件生态<"), "只带 tagId 时展开标签所属主题");
+  assert.ok(tagOnly.includes('aria-label="收起 Omarchy 的标签"'));
 });

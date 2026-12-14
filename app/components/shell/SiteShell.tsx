@@ -70,13 +70,13 @@ function useTopicParam(): string | null {
   return new URLSearchParams(search).get("topicId");
 }
 
-/** 侧栏主题入口只改 topicId；落选页的 reason/source 是同一页的其它收窄条件，切主题时保留。 */
-const LIST_PATHS = { "/": true, "/worth": true, "/rejected": true } as const;
+/** 主题筛选只在三个列表页有意义；详情、手动添加等页面点主题回到情报页。 */
+const LIST_PATHS = [NAV.feed.to, NAV.worth.to, NAV.rejected.to];
 
-function topicHref(pathname: string, search: string, topicId: number | null): string {
-  const base = pathname in LIST_PATHS ? pathname : "/";
+/** 侧栏主题入口只改 topicId；落选页的 reason/source 是同一页的其它收窄条件，切主题时保留。 */
+function topicHref(basePath: string, search: string, topicId: number | null): string {
   const params = new URLSearchParams();
-  if (base === "/rejected") {
+  if (basePath === NAV.rejected.to) {
     const current = new URLSearchParams(search);
     for (const key of ["reason", "source"]) {
       const value = current.get(key);
@@ -85,7 +85,7 @@ function topicHref(pathname: string, search: string, topicId: number | null): st
   }
   if (topicId !== null) params.set("topicId", String(topicId));
   const query = params.toString();
-  return query ? `${base}?${query}` : base;
+  return query ? `${basePath}?${query}` : basePath;
 }
 
 function SidebarLink({ entry }: { entry: NavEntry }) {
@@ -107,8 +107,8 @@ function SidebarLink({ entry }: { entry: NavEntry }) {
 function Sidebar({ topics }: { topics: FeedTopic[] }) {
   const { pathname, search } = useLocation();
   const topicId = useTopicParam();
-  // 主题筛选只在三个列表页有意义；详情、手动添加等页面点主题回到情报页。
-  const onListPage = pathname in LIST_PATHS;
+  const basePath = LIST_PATHS.includes(pathname) ? pathname : NAV.feed.to;
+  const onListPage = basePath === pathname;
   const allTopics = onListPage && topicId === null;
 
   return (
@@ -129,7 +129,7 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
           <div className="px-2.5 pb-1 pt-4 text-[11px] text-ink-4">主题</div>
           <div className="flex flex-col gap-0.5">
             <Link
-              to={topicHref(pathname, search, null)}
+              to={topicHref(basePath, search, null)}
               aria-current={allTopics ? "page" : undefined}
               className={navItemClass(allTopics)}
             >
@@ -141,7 +141,7 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
               return (
                 <Link
                   key={topic.id}
-                  to={topicHref(pathname, search, topic.id)}
+                  to={topicHref(basePath, search, topic.id)}
                   aria-current={active ? "page" : undefined}
                   className={navItemClass(active)}
                 >

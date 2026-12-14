@@ -218,13 +218,11 @@ export function FilterPill({ to, active, children }: { to: string; active: boole
  * href 由页面传入，情报/精选保留当前页，落选页还要带上原因和信源。
  */
 export function TagFilterRow({
-  label = "标签",
   topics,
   topicId,
   tagId,
   href,
 }: {
-  label?: string;
   topics: FeedTopic[];
   topicId: number | null;
   tagId: number | null;
@@ -234,7 +232,7 @@ export function TagFilterRow({
   const groups = topics.filter((topic) => topic.tags.length > 0);
   return (
     <div role="group" aria-label="标签筛选" className="flex items-start gap-2 py-1">
-      <span className="shrink-0 pr-1 pt-[7px] text-[12px] text-ink-4">{label}</span>
+      <span className="shrink-0 pr-1 pt-[7px] text-[12px] text-ink-4">标签</span>
       {topicId !== null ? (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <FilterPill to={href(topicId, null)} active={tagId === null}>
@@ -251,6 +249,12 @@ export function TagFilterRow({
         </div>
       ) : (
         <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
+          {/* 未选主题时没有「全部标签」入口，选中标签后补一个，落选页没有已选胶囊，只能靠它清除。 */}
+          {tagId !== null ? (
+            <FilterPill to={href(null, null)} active={false}>
+              全部标签
+            </FilterPill>
+          ) : null}
           {groups.map((topic) => (
             <div
               key={topic.id}
@@ -454,10 +458,11 @@ function SheetBody({
   basePath: string;
   onClose: () => void;
 }) {
-  const [expanded, setExpanded] = useState<number | null>(topicId);
-  const selectedRef = useRef<HTMLLIElement>(null);
   const selectedTagTopicId =
     tagId === null ? null : topics.find((topic) => topic.tags.some((tag) => tag.id === tagId))?.id ?? null;
+  // 只带 tagId 的链接没有主题；展开标签所属主题，否则选中项藏在收起的分组里。
+  const [expanded, setExpanded] = useState<number | null>(topicId ?? selectedTagTopicId);
+  const selectedRef = useRef<HTMLLIElement>(null);
 
   useEffect(() => {
     selectedRef.current?.scrollIntoView({ block: "nearest" });

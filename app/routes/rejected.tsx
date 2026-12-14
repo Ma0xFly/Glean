@@ -141,7 +141,10 @@ export default function Rejected() {
           topics={topics}
           topicId={topicId}
           tagId={tagId}
-          href={(nextTopicId, nextTagId) => href({ topicId: nextTopicId, tagId: nextTagId })}
+          // 未选主题时点标签仍然只写 tagId；已选主题再从别的组点标签，跟着标签换主题。
+          href={(nextTopicId, nextTagId) =>
+            href({ topicId: nextTagId === null || topicId !== null ? nextTopicId : null, tagId: nextTagId })
+          }
         />
       </div>
 
