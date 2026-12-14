@@ -37,13 +37,13 @@ export default function Submit() {
 
   return (
     <div className="pb-10">
-      <PhoneBar back={{ to: "/", label: "新料" }} title="手动添加链接" />
+      <PhoneBar back={{ to: "/", label: "情报" }} title="手动添加链接" />
 
       <div className="mx-auto w-full max-w-[560px] pt-4 lg:pt-2">
         <section className="card px-4 py-5 lg:px-7 lg:py-7">
           <h1 className="hidden text-[24px] font-semibold tracking-tight text-ink lg:block">手动添加链接</h1>
           <p className="mt-1.5 text-[13.5px] leading-relaxed text-ink-3">
-            粘贴一个网址，条目会以「手动添加」收进新料。标题可以不填，留空时先用网址代替。
+            粘贴一个网址，条目会以「手动添加」收进情报。标题可以不填，留空时先用网址代替。
           </p>
 
           {actionData?.ok ? (
@@ -97,7 +97,7 @@ export default function Submit() {
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button type="submit" disabled={submitting} className={buttonClass("primary", "lg")}>
-                {submitting ? "添加中…" : "添加到新料"}
+                {submitting ? "添加中…" : "添加到情报"}
               </button>
               <span className="text-[12px] text-ink-4">同一个网址只会保存一次，重复添加会提示已存在。</span>
             </div>

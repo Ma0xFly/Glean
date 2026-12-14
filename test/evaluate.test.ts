@@ -757,7 +757,7 @@ test("候选模型只写 candidate：不改条目状态，读层仍用线上初�
     };
     assert.equal(seededStatus.model_status, "done");
     assert.equal(otherStatus.model_status, "pending");
-    // 去掉样本反馈，让这条回到新料；如果读层误用了候选模型的广告结论，它会被排除。
+    // 去掉样本反馈，让这条回到情报；如果读层误用了候选模型的广告结论，它会被排除。
     db.prepare("DELETE FROM feedback WHERE item_id = ?").run(seededItem.id);
   } finally {
     db.close();

@@ -112,11 +112,11 @@ test("卡片标题是原文外链、整卡可点进详情并显示推荐理由�
 test("卡片显示百分制整数分数，未打分的条目不显示分数；详情页用百分制排序分", async (t) => {
   const server = await startPagesServer(t);
 
-  // 权重固定成 1 / 0，让排序分只取决于 0–3 的原始分，断言不依赖当前日期。
+  // 权重固定成 1 / 0，并把精选门槛设成 50，让 50 分条目进入精选；断言不依赖当前日期。
   const settings = await fetch(`${server.baseUrl}/api/admin/model-settings`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ scoreWeight: 1, freshnessWeight: 0 }),
+    body: JSON.stringify({ scoreWeight: 1, freshnessWeight: 0, pickMinScore: 50 }),
   });
   assert.equal(settings.status, 200);
 
@@ -171,7 +171,7 @@ test("卡片显示百分制整数分数，未打分的条目不显示分数；�
   assert.equal(worth.status, 200);
   const worthText = renderedMarkup(await worth.text()).replace(/<[^>]*>/g, "");
   assert.ok(worthText.includes("50 分"));
-  assert.ok(!/分\s*0\.\d+/.test(worthText), "值得读不再保留两位小数的旧分数徽章");
+  assert.ok(!/分\s*0\.\d+/.test(worthText), "精选不再保留两位小数的旧分数徽章");
 
   const rejected = await fetch(`${server.baseUrl}/rejected`);
   assert.equal(rejected.status, 200);
@@ -224,4 +224,106 @@ test("卡片显示百分制整数分数，未打分的条目不显示分数；�
   assert.ok(cappedCard, "封顶条目应渲染成卡片");
   const cappedCardText = cappedCard.replace(/<[^>]*>/g, "");
   assert.deepEqual(cappedCardText.match(/\d+ 分/g), ["100 分"], "超过 100 的原始分夹在 100");
+});
+
+test("页面使用情报/精选/落选文案；精选门槛 75 进 74 不进、👍 留精选、👎 留落选，改门槛立即生效", async (t) => {
+  const server = await startPagesServer(t);
+
+  const configured = await fetch(`${server.baseUrl}/api/admin/model-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scoreWeight: 0.5, freshnessWeight: 0.5, pickMinScore: 75 }),
+  });
+  assert.equal(configured.status, 200);
+
+  const topicResponse = await fetch(`${server.baseUrl}/api/admin/topics`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "精选主题" }),
+  });
+  assert.equal(topicResponse.status, 201);
+  const topic = (await topicResponse.json()) as { id: number };
+
+  const now = Date.now();
+  const publishedAtFor = (score: number): string =>
+    new Date(now - (-14 * Math.log((score - 0.5) / 0.5)) * 86_400_000).toISOString();
+  const pushed = await fetch(`${server.baseUrl}/api/ingest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: "bilibili",
+      items: [
+        { title: "七十五分条目", url: `https://example.com/${randomUUID()}`, publishedAt: publishedAtFor(0.75) },
+        { title: "七十四分条目", url: `https://example.com/${randomUUID()}`, publishedAt: publishedAtFor(0.74) },
+        { title: "低分点赞条目", url: `https://example.com/${randomUUID()}` },
+        { title: "点踩条目", url: `https://example.com/${randomUUID()}` },
+      ],
+    }),
+  });
+  assert.equal(pushed.status, 200);
+  const ingested = (await pushed.json()) as IngestResponse;
+  const [seventyFive, seventyFour, lowLiked, disliked] = ingested.results.map((entry) => entry.id!);
+  assert.ok(seventyFive && seventyFour && lowLiked && disliked);
+
+  seedScreening(server, seventyFive, { topicId: topic.id });
+  seedJudgment(server, seventyFive, topic.id, { fit: 3, actionable: 3 });
+  seedScreening(server, seventyFour, { topicId: topic.id });
+  seedJudgment(server, seventyFour, topic.id, { fit: 3, actionable: 3 });
+  seedScreening(server, lowLiked, { topicId: topic.id });
+  seedJudgment(server, lowLiked, topic.id, { fit: 0, actionable: 0 });
+
+  const up = await fetch(`${server.baseUrl}/api/items/${lowLiked}/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verdict: "up" }),
+  });
+  assert.equal(up.status, 200);
+  const down = await fetch(`${server.baseUrl}/api/items/${disliked}/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verdict: "down" }),
+  });
+  assert.equal(down.status, 200);
+
+  const homeMarkup = renderedMarkup(await (await fetch(`${server.baseUrl}/`)).text());
+  assert.ok(homeMarkup.includes("情报"));
+  assert.ok(!homeMarkup.includes("新料"), "页面不再出现旧名「新料」");
+  assert.ok(homeMarkup.includes("七十五分条目") && homeMarkup.includes("七十四分条目"));
+  assert.ok(!homeMarkup.includes("低分点赞条目"), "👍 后的条目离开情报");
+  assert.ok(!homeMarkup.includes("点踩条目"), "👎 的条目离开情报");
+
+  const worthMarkup = renderedMarkup(await (await fetch(`${server.baseUrl}/worth`)).text());
+  assert.ok(worthMarkup.includes("精选"));
+  assert.ok(!worthMarkup.includes("值得读"), "页面不再出现旧名「值得读」");
+  assert.ok(worthMarkup.includes("七十五分条目"), "75 分进入精选");
+  assert.ok(!worthMarkup.includes("七十四分条目"), "74 分不进入精选");
+  assert.ok(worthMarkup.includes("低分点赞条目"), "👍 的低分条目留在精选");
+  assert.ok(!worthMarkup.includes("点踩条目"), "👎 的条目不在精选");
+  assert.ok(worthMarkup.replace(/<[^>]*>/g, "").includes("75 分"));
+
+  const rejectedMarkup = renderedMarkup(await (await fetch(`${server.baseUrl}/rejected`)).text());
+  assert.ok(rejectedMarkup.includes("点踩条目"));
+  assert.ok(!rejectedMarkup.includes("七十五分条目"));
+  assert.ok(!rejectedMarkup.includes("七十四分条目"));
+  assert.ok(!rejectedMarkup.includes("低分点赞条目"));
+
+  const lowered = await fetch(`${server.baseUrl}/api/admin/model-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pickMinScore: 74 }),
+  });
+  assert.equal(lowered.status, 200);
+  const loweredMarkup = renderedMarkup(await (await fetch(`${server.baseUrl}/worth`)).text());
+  assert.ok(loweredMarkup.includes("七十四分条目"), "下调门槛后 74 分立即进入精选");
+  assert.ok(loweredMarkup.replace(/<[^>]*>/g, "").includes("74 分"));
+
+  const raised = await fetch(`${server.baseUrl}/api/admin/model-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pickMinScore: 76 }),
+  });
+  assert.equal(raised.status, 200);
+  const raisedMarkup = renderedMarkup(await (await fetch(`${server.baseUrl}/worth`)).text());
+  assert.ok(!raisedMarkup.includes("七十五分条目"), "上调门槛后 75 分立即退出精选");
+  assert.ok(raisedMarkup.includes("低分点赞条目"), "👍 条目不受门槛上调影响");
 });

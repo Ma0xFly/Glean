@@ -140,7 +140,7 @@ async function feedback(server: TestServer, itemId: number, verdict: "up" | "dow
   assert.equal(response.status, 200);
 }
 
-test("修改达标线后值得读和落选立即变化，不需要重判", async (t) => {
+test("修改达标线后精选和落选立即变化，不需要重判", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
@@ -149,7 +149,8 @@ test("修改达标线后值得读和落选立即变化，不需要重判", async
   const pushed = await push(server, "bilibili", [item({ title: "刚好达标", tagIds: [tagId] })]);
   const itemId = pushedId(pushed);
   seedScreening(server, itemId, { topicId });
-  seedJudgment(server, itemId, topicId, { fit: 2, actionable: 1 });
+  // 排序分要高于精选门槛，才能验证达标线变化会把条目从精选移到落选。
+  seedJudgment(server, itemId, topicId, { fit: 2, actionable: 3 });
 
   assert.deepEqual(
     (await worth(server)).map((entry) => entry.title),
@@ -174,7 +175,7 @@ test("修改达标线后值得读和落选立即变化，不需要重判", async
   assert.deepEqual(await rejected(server), []);
 });
 
-test("广告阈值修改后，无打分的条目从落选回到新料等待打分", async (t) => {
+test("广告阈值修改后，无打分的条目从落选回到情报等待打分", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
@@ -197,7 +198,7 @@ test("广告阈值修改后，无打分的条目从落选回到新料等待打�
   assert.deepEqual(await rejected(server), []);
 });
 
-test("修改排序权重后值得读的顺序立即变化", async (t) => {
+test("修改排序权重后精选的顺序立即变化", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
@@ -214,7 +215,7 @@ test("修改排序权重后值得读的顺序立即变化", async (t) => {
   seedJudgment(server, oldHigh, topicId, { fit: 3, actionable: 3 });
   seedJudgment(server, newLow, topicId, { fit: 2, actionable: 1 });
 
-  let response = await putSettings(server, { scoreWeight: 1, freshnessWeight: 0 });
+  let response = await putSettings(server, { scoreWeight: 1, freshnessWeight: 0, pickMinScore: 0 });
   assert.equal(response.status, 200);
   assert.deepEqual(
     (await worth(server)).map((entry) => entry.title),
@@ -242,6 +243,8 @@ test("排序分公式、同分按发布时间和 id、未知时间按入库时�
 
   const topicId = await createTopic(server, "主题");
   const tagId = await createTag(server, topicId, "标签");
+  const lowered = await putSettings(server, { pickMinScore: 0 });
+  assert.equal(lowered.status, 200);
   const published = new Date(Date.now() - 7 * DAY_MS).toISOString();
   const pushed = await push(server, "bilibili", [
     item({ title: "七日前", publishedAt: published, tagIds: [tagId] }),
@@ -276,6 +279,73 @@ test("排序分公式、同分按发布时间和 id、未知时间按入库时�
   assert.ok(unknownEntry.score !== null && tied[0]!.score !== null);
   assert.ok(unknownEntry.score > tied[0]!.score);
   assert.equal(items[0]!.id, unknown);
+});
+
+test("精选门槛按百分制四舍五入：75 分进入、74 分不进入；反馈和改门槛立即生效", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topicId = await createTopic(server, "主题");
+  const tagId = await createTag(server, topicId, "标签");
+  const configured = await putSettings(server, { scoreWeight: 0.5, freshnessWeight: 0.5, pickMinScore: 75 });
+  assert.equal(configured.status, 200);
+
+  // 权重各半、满分两项相加为 6 时：score = 0.5 + 0.5 × exp(−days/14)，反推 75 / 74 分对应的发布天数。
+  const now = Date.now();
+  const publishedAtFor = (score: number): string =>
+    new Date(now - (-14 * Math.log((score - 0.5) / 0.5)) * DAY_MS).toISOString();
+
+  const pushed = await push(server, "bilibili", [
+    item({ title: "七十五分", publishedAt: publishedAtFor(0.75), tagIds: [tagId] }),
+    item({ title: "七十四分", publishedAt: publishedAtFor(0.74), tagIds: [tagId] }),
+    item({ title: "低分点赞", tagIds: [tagId] }),
+    item({ title: "点过踩", tagIds: [tagId] }),
+  ]);
+  const seventyFive = pushedId(pushed, 0);
+  const seventyFour = pushedId(pushed, 1);
+  const lowLiked = pushedId(pushed, 2);
+  const disliked = pushedId(pushed, 3);
+
+  for (const [id, fit, actionable] of [
+    [seventyFive, 3, 3],
+    [seventyFour, 3, 3],
+    [lowLiked, 0, 0],
+  ] as const) {
+    seedScreening(server, id, { topicId });
+    seedJudgment(server, id, topicId, { fit, actionable });
+  }
+  await feedback(server, lowLiked, "up");
+  await feedback(server, disliked, "down");
+
+  const liked = await worth(server);
+  assert.deepEqual(
+    liked.map((entry) => entry.title),
+    ["七十五分", "低分点赞"],
+  );
+  assert.equal(Math.round(liked[0]!.score! * 100), 75, "卡片口径下刚好 75 分进入精选");
+
+  const freshTitles = (await feed(server)).map((entry) => entry.title);
+  assert.deepEqual(freshTitles.sort(), ["七十五分", "七十四分"].sort());
+  assert.deepEqual(
+    (await rejected(server)).map((entry) => [entry.title, entry.rejectionReason]),
+    [["点过踩", "disliked"]],
+  );
+  assert.equal((await detail(server, lowLiked)).rejectionReason, null);
+  assert.equal((await detail(server, disliked)).rejectionReason, "disliked");
+
+  // 门槛 74：74 分立即进入；门槛 76：75 分立即退出，但 👍 的低分条目仍留在精选。
+  const lowered = await putSettings(server, { pickMinScore: 74 });
+  assert.equal(lowered.status, 200);
+  assert.deepEqual(
+    (await worth(server)).map((entry) => entry.title),
+    ["七十五分", "七十四分", "低分点赞"],
+  );
+  const raised = await putSettings(server, { pickMinScore: 76 });
+  assert.equal(raised.status, 200);
+  assert.deepEqual(
+    (await worth(server)).map((entry) => entry.title),
+    ["低分点赞"],
+  );
 });
 
 test("多主题条目只出现一次：没有初筛归第一个主题，有初筛归初筛主题", async (t) => {
@@ -449,6 +519,23 @@ test("每次带提示词保存都升版本，新条目初筛行记录新版本",
       ["旧条目", "贴合兴趣 2 < 3"],
     ],
   );
+
+  // 改精选门槛只影响读取，不升提示词版本，也不重新调用模型。
+  const loosened = await putSettings(server, { fitMin: 2, pickMinScore: 60 });
+  assert.equal(loosened.status, 200);
+  assert.equal(loosened.body.screeningPromptVersion, 3);
+  assert.equal(loosened.body.scoringPromptVersion, 3);
+  assert.deepEqual(
+    (await worth(server)).map((entry) => entry.title),
+    ["新条目", "旧条目"],
+  );
+  assert.deepEqual(await rejected(server), []);
+  const tightened = await putSettings(server, { pickMinScore: 90 });
+  assert.equal(tightened.status, 200);
+  assert.deepEqual(await worth(server), []);
+  await server.modelRunner!.tick();
+  assert.equal(gateway.screeningRequests, 2);
+  assert.equal(gateway.chatRequests, 2);
 });
 
 test("详情返回初筛三项、评分、理由、要点、当前阈值和 score", async (t) => {
@@ -478,14 +565,14 @@ test("详情返回初筛三项、评分、理由、要点、当前阈值和 scor
   assert.equal(body.topicName, "主题");
 });
 
-test("值得读包含 👍 但没判断的条目（无分数），不包含 👎", async (t) => {
+test("精选包含达标的无反馈条目和 👍 条目（无分数），不包含 👎", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
   const topicId = await createTopic(server, "主题");
   const tagId = await createTag(server, topicId, "标签");
   const pushed = await push(server, "bilibili", [
-    item({ title: "达标的没有反馈", publishedAt: "2026-01-01T00:00:00Z", tagIds: [tagId] }),
+    item({ title: "达标的没有反馈", publishedAt: new Date().toISOString(), tagIds: [tagId] }),
     item({ title: "只点了赞", publishedAt: "2026-06-01T00:00:00Z", tagIds: [tagId] }),
     item({ title: "点过没用", publishedAt: "2026-07-01T00:00:00Z", tagIds: [tagId] }),
   ]);
@@ -524,6 +611,7 @@ test("模型设置接口校验越界值、权重和、空提示词并返回 {err
   assert.equal(initial.body.scoreWeight, 0.7);
   assert.equal(initial.body.freshnessWeight, 0.3);
   assert.equal(initial.body.freshnessHalfLifeDays, 14);
+  assert.equal(initial.body.pickMinScore, 75);
   assert.equal(initial.body.screeningPromptVersion, 1);
 
   const badCases: Record<string, unknown>[] = [
@@ -531,6 +619,9 @@ test("模型设置接口校验越界值、权重和、空提示词并返回 {err
     { fitMin: 1.5 },
     { actionableMin: 4 },
     { freshnessHalfLifeDays: 0 },
+    { pickMinScore: 1.5 },
+    { pickMinScore: -1 },
+    { pickMinScore: 101 },
     { scoreWeight: 0.8, freshnessWeight: 0.3 },
     { screeningPrompt: "   " },
     { scoringPrompt: "" },

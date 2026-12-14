@@ -4,12 +4,12 @@ import { quietButtonClass } from "../ui/Controls";
 
 /**
  * 信息流卡片里的反馈入口：默认折叠，点开才有原因和 👍/👎。
- * 新料和值得读共用一份，提交地址默认是当前路由，筛选参数因此不会丢。
+ * 情报和精选共用一份，提交地址默认是当前路由，筛选参数因此不会丢。
  */
 export function FeedbackForm({
   itemId,
-  upTitle = "离开新料，进入值得读",
-  downTitle = "离开新料，归入落选列表",
+  upTitle = "离开情报，进入精选",
+  downTitle = "离开情报，归入落选列表",
   upLabel = "👍 有用",
   downLabel = "👎 没用",
 }: {

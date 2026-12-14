@@ -15,6 +15,11 @@ import {
 import { Badge } from "../../components/ui/Badge";
 import { IconChevronRight, IconPlus } from "../../components/icons";
 import {
+  ModelSettingsError,
+  readModelSettings,
+  updateModelSettings,
+} from "../../../src/server/model-settings.ts";
+import {
   ConfigError,
   createKeyword,
   createTag,
@@ -36,7 +41,8 @@ import {
 import type { EngagementLimitConfig, KeywordConfig, TagConfig } from "../../../src/server/config.server.ts";
 
 export async function loader() {
-  return readConfigSnapshot(getDatabase());
+  const db = getDatabase();
+  return { ...readConfigSnapshot(db), pickMinScore: readModelSettings(db).pickMinScore };
 }
 
 const text = (form: FormData, name: string): string | undefined => {
@@ -139,6 +145,12 @@ function applyIntent(db: DatabaseSync, intent: string, form: FormData): void {
         xKeywordLimit: optionalNumber(form, "xKeywordLimit"),
       });
       return;
+    case "model.pickMinScore": {
+      const raw = text(form, "pickMinScore");
+      if (raw === undefined) throw new ModelSettingsError("精选门槛不能为空");
+      updateModelSettings(db, { pickMinScore: Number(raw) });
+      return;
+    }
     default:
       throw new ConfigError(400, "未知的操作");
   }
@@ -164,7 +176,9 @@ export async function action({ request }: ActionFunctionArgs) {
     applyIntent(getDatabase(), String(form.get("intent") ?? ""), form);
     return redirect("/admin/config");
   } catch (error) {
-    if (error instanceof ConfigError) return data({ error: error.message }, { status: error.status });
+    if (error instanceof ConfigError || error instanceof ModelSettingsError) {
+      return data({ error: error.message }, { status: error.status });
+    }
     throw error;
   }
 }
@@ -823,6 +837,29 @@ export default function AdminConfig() {
               )}
             </div>
           </details>
+        </Card>
+
+        <Card title="模型设置">
+          <Form method="post" className="flex flex-wrap items-end gap-3">
+            <input type="hidden" name="intent" value="model.pickMinScore" />
+            <div className="w-full sm:w-56">
+              <Field label="精选门槛（排序分百分制）" hint="0–100 的整数，默认 75">
+                <Input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={1}
+                  name="pickMinScore"
+                  defaultValue={snapshot.pickMinScore}
+                  required
+                />
+              </Field>
+            </div>
+            <Button type="submit">保存模型设置</Button>
+          </Form>
+          <p className="mt-3 text-[12px] leading-relaxed text-ink-4">
+            排序分达到门槛或点过 👍 的条目进入精选；修改后立即生效，不重新调用模型。
+          </p>
         </Card>
 
         <Card title="采集设置">

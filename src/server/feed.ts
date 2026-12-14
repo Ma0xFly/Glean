@@ -28,7 +28,7 @@ export interface FeedTag {
   keywordId: number | null;
 }
 
-/** 新料列表的一条：详情页在它之上再加正文、字幕和反馈。 */
+/** 情报列表的一条：详情页在它之上再加正文、字幕和反馈。 */
 export interface FeedItem {
   id: number;
   source: ItemSource;
@@ -59,7 +59,7 @@ export interface FeedFeedback {
   createdAt: string;
 }
 
-/** 值得读的条目和反馈一起返回，列表页不必逐条再请求详情。 */
+/** 精选（原「值得读」，代码内部沿用 worth 命名）的条目和反馈一起返回，列表页不必逐条再请求详情。 */
 export interface LikedFeedItem extends FeedItem {
   /** 达标的条目可以没有反馈，排序分已经过线；只有 👍 才带反馈对象。 */
   feedback: FeedFeedback | null;
@@ -149,7 +149,7 @@ function matchesTopic(topic: { id: number } | null | undefined, topicId: number 
 }
 
 /**
- * 新料只取「没有被淘汰、也还没有反馈」的条目。
+ * 情报只取「没有被淘汰、也还没有反馈」的条目。
  * 模型落选在读取后按当前设置判断，不在 SQL 里重复一份判定逻辑。
  * 发布时间按 ISO 字符串比较（入库时已统一成 UTC）；未知时间排在最后，同时间用 id 倒序稳定排序。
  */
@@ -214,10 +214,12 @@ function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
 }
 
 /**
- * 值得读 = (达标 OR 有 👍) 且未被屏蔽/数字筛选/👎 淘汰。
+ * 精选（原「值得读」）= 未被屏蔽/数字筛选/👎 淘汰，且（排序分百分制整数 ≥ 门槛 或 有 👍）。
+ * 门槛在读取时按当前设置计算，改了立即生效，不重新调用模型；👍 的条目即使分不够也留在精选。
  * 排序按排序分，没有打分的 👍 条目 score 为 null、按 0 排在后面；反馈随条目一起返回，页面无需再查详情。
  */
 export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedItem[] {
+  const settings = readModelSettings(db);
   const clauses = ["i.rejection_reason IS NULL"];
   const params: number[] = [];
   pushFilterClauses(clauses, params, filter);
@@ -249,8 +251,13 @@ export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
   for (const row of rows) {
     const verdict = verdicts.get(row.id);
     const feedbackUp = row.feedback_verdict === "up";
-    // 有 👍 的条目即使没有判断或未达标也留在值得读；其余要靠当前达标线。
-    if (!feedbackUp && !(verdict?.thresholdPassed ?? false)) continue;
+    if (!feedbackUp) {
+      // 模型落选（广告、无主题或低于达标线）的条目留在落选列表，不能再同时进精选。
+      if (verdict?.modelRejected ?? false) continue;
+      const score = verdict?.score ?? null;
+      // 与卡片展示同一口径：没有打分不算达标，即使门槛设成 0 也不能进。
+      if (score === null || Math.round(score * 100) < settings.pickMinScore) continue;
+    }
     if (!matchesTopic(topics.get(row.id), filter.topicId)) continue;
     items.push({
       ...toFeedItem(
@@ -272,7 +279,7 @@ export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
 
 /**
  * 落选列表：带 rejection_reason 的条目，加上模型未达标且没有 👍 的条目。
- * 排序和新料一致；原因、信源、主题、标签都是可选收窄条件，互不覆盖。
+ * 排序和情报一致；原因、信源、主题、标签都是可选收窄条件，互不覆盖。
  */
 export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): RejectedFeedItem[] {
   const noUpFeedback = "NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id AND f.verdict = 'up')";
@@ -359,7 +366,7 @@ function pushFilterClauses(clauses: string[], params: (string | number)[], filte
   }
 }
 
-/** 详情页按编号取任意状态下的条目；是否进入新料由列表查询负责。 */
+/** 详情页按编号取任意状态下的条目；是否进入情报由列表查询负责。 */
 export function readItemDetail(db: DatabaseSync, id: number): FeedItemDetail | null {
   const row = db.prepare(`SELECT ${ITEM_COLUMNS} FROM items i WHERE i.id = ?`).get(id) as unknown as FeedRow | undefined;
   if (!row) return null;
@@ -653,7 +660,7 @@ export function registerFeedRoutes(app: Hono, db: DatabaseSync): void {
     const filter = { topicId: topicId.value, tagId: tagId.value };
 
     if (view === "rejected") {
-      // 原因和信源只对落选列表有意义；新料和值得读收到这些参数直接忽略。
+      // 原因和信源只对落选列表有意义；情报和精选收到这些参数直接忽略。
       const reason = parseEnumParam(c.req.query("reason"), REJECTION_REASONS);
       const source = parseEnumParam(c.req.query("source"), ITEM_SOURCES);
       if (!reason.ok || !source.ok) {

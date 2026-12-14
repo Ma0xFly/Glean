@@ -718,7 +718,7 @@ test("长字幕按 2000 + 两段各 500 + 1000 截取，句子不被切断，入
   assert.equal(stored.transcript, transcript);
 });
 
-test("广告落选：不产生打分调用，离开新料，落选列表与详情给出概率", async (t) => {
+test("广告落选：不产生打分调用，离开情报，落选列表与详情给出概率", async (t) => {
   const { gateway, server } = await startHarness(t);
   const topicId = await createTopic(server, "主题", "兴趣画像");
   const tagId = await createTag(server, topicId, "标签");
@@ -1177,8 +1177,8 @@ test("一次打分调用同时产出 judgment 和推荐理由，列表和详情�
         {
           message: {
             content: JSON.stringify({
-              fit: 2,
-              actionable: 1,
+              fit: 3,
+              actionable: 2,
               reason: "有可照做的步骤",
               highlights: "先配置再验证",
               recommendation: material.includes("视频标题") ? "视频推荐理由" : "公众号推荐理由",

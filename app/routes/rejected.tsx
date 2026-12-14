@@ -102,7 +102,7 @@ export default function Rejected() {
       <header className="hidden items-end justify-between gap-4 pb-3 pt-1 lg:flex">
         <div>
           <h1 className="text-[24px] font-semibold leading-[1.3] tracking-tight text-ink">落选</h1>
-          <p className="mt-1 text-[13px] text-ink-3">没进信息流的条目和原因；反馈 👍 可以救回「值得读」。</p>
+          <p className="mt-1 text-[13px] text-ink-3">没进信息流的条目和原因；反馈 👍 可以救回「精选」。</p>
         </div>
         <span className="chip num shrink-0">{items.length} 条</span>
       </header>
@@ -156,7 +156,7 @@ export default function Rejected() {
                 </Link>
               ) : (
                 <Link to="/" className={buttonClass("primary")}>
-                  去看新料
+                  去看情报
                 </Link>
               )
             }
@@ -187,7 +187,7 @@ export default function Rejected() {
             ) : (
               <FeedbackForm
                 itemId={item.id}
-                upTitle="撤销落选，进入值得读"
+                upTitle="撤销落选，进入精选"
                 downTitle="保持落选，记为点过 👎"
                 upLabel="👍 救回"
               />

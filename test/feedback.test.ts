@@ -124,7 +124,7 @@ async function itemByTitle(server: TestServer, title: string): Promise<FeedItemP
   const feed = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`);
   assert.equal(feed.status, 200);
   const found = feed.body.items.find((entry) => entry.title === title);
-  assert.ok(found, `新料里应该有「${title}」`);
+  assert.ok(found, `情报里应该有「${title}」`);
   return found;
 }
 
@@ -165,15 +165,15 @@ async function setRuleEnabled(server: TestServer, ruleId: number, enabled: boole
   assert.equal(response.status, 200, JSON.stringify(response.body));
 }
 
-test("👍 后条目离开新料、进入值得读，详情能读到反馈", async (t) => {
+test("👍 后条目离开情报、进入精选，详情能读到反馈", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
   const pushed = await push(server, "bilibili", [
-    item({ title: "值得读的条目", url: "https://example.com/up", author: "作者", publishedAt: "2026-03-02T00:00:00Z" }),
+    item({ title: "精选的条目", url: "https://example.com/up", author: "作者", publishedAt: "2026-03-02T00:00:00Z" }),
   ]);
   assert.equal(pushed.status, 200);
-  const itemId = (await itemByTitle(server, "值得读的条目")).id;
+  const itemId = (await itemByTitle(server, "精选的条目")).id;
 
   const response = await feedback(server, itemId, { verdict: "up" });
   assert.equal(response.status, 200);
@@ -192,7 +192,7 @@ test("👍 后条目离开新料、进入值得读，详情能读到反馈", asy
   assert.equal(liked.body.items.length, 1);
   const likedItem = liked.body.items[0]!;
   assert.equal(likedItem.id, itemId);
-  assert.equal(likedItem.title, "值得读的条目");
+  assert.equal(likedItem.title, "精选的条目");
   assert.equal(likedItem.url, "https://example.com/up");
   assert.equal(likedItem.author, "作者");
   assert.deepEqual(likedItem.feedback, {
@@ -207,7 +207,7 @@ test("👍 后条目离开新料、进入值得读，详情能读到反馈", asy
   assert.equal(detail.rejectionReason, null);
 });
 
-test("👎 带原因后条目离开新料，记为点过 👎；重新 👍 时清掉这个原因", async (t) => {
+test("👎 带原因后条目离开情报，记为点过 👎；重新 👍 时清掉这个原因", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
@@ -331,7 +331,7 @@ test("反馈原因的空白、长度和非法输入", async (t) => {
   assert.equal(badItemId.status, 404);
 });
 
-test("值得读按发布时间倒序、未知时间最后，并沿用主题和标签筛选", async (t) => {
+test("精选里的 👍 条目按发布时间倒序、未知时间最后，并沿用主题和标签筛选", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
@@ -397,7 +397,7 @@ test("值得读按发布时间倒序、未知时间最后，并沿用主题和�
   assert.ok(badView.body.error);
 });
 
-test("已淘汰的条目即使点过 👍 也不出现在值得读，停用规则后按反馈恢复", async (t) => {
+test("已淘汰的条目即使点过 👍 也不出现在精选，停用规则后按反馈恢复", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
@@ -415,13 +415,13 @@ test("已淘汰的条目即使点过 👍 也不出现在值得读，停用规�
     ["先点赞再被屏蔽"],
   );
 
-  // 通过规则接口造屏蔽，让条目离开新料和值得读。
+  // 通过规则接口造屏蔽，让条目离开情报和精选。
   const ruleId = await createBlockRule(server, "先点赞再被屏蔽");
   assert.equal((await itemDetail(server, itemId)).rejectionReason, "blocked");
   const blocked = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
   assert.deepEqual(blocked.body.items, []);
 
-  // 规则停用后重判把原因清回 NULL，点过的 👍 仍在，条目回到值得读。
+  // 规则停用后重判把原因清回 NULL，点过的 👍 仍在，条目回到精选。
   await setRuleEnabled(server, ruleId, false);
   assert.equal((await itemDetail(server, itemId)).rejectionReason, null);
   const restored = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
@@ -431,7 +431,7 @@ test("已淘汰的条目即使点过 👍 也不出现在值得读，停用规�
   );
 });
 
-test("屏蔽命中的条目点 👍 或 👎 都不会进入新料和值得读，停用规则后按反馈恢复", async (t) => {
+test("屏蔽命中的条目点 👍 或 👎 都不会进入情报和精选，停用规则后按反馈恢复", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
@@ -456,7 +456,7 @@ test("屏蔽命中的条目点 👍 或 👎 都不会进入新料和值得读�
   assert.deepEqual((await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`)).body.items, []);
   assert.deepEqual((await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`)).body.items, []);
 
-  // 停用规则后，👍 的条目回到值得读，👎 的条目保持 disliked。
+  // 停用规则后，👍 的条目回到精选，👎 的条目保持 disliked。
   await setRuleEnabled(server, ruleId, false);
   const restoredLiked = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
   assert.deepEqual(

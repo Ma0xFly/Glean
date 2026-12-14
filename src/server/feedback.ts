@@ -93,7 +93,7 @@ export function saveFeedback(
     }
 
     // 👎 的条目归入落选列表，原因写「点过 👎」，可以覆盖 out_of_range（用户明确表态优先）。
-    // 👍 撤销 disliked 和数字筛选写下的 out_of_range，相当于把误伤的条目救回「值得读」；
+    // 👍 撤销 disliked 和数字筛选写下的 out_of_range，相当于把误伤的条目救回「精选」；
     // 两者都不碰 blocked，随后按当前规则重判一次，让屏蔽状态成为权威。
     // 这里刻意不重跑数字筛选：否则救回的条目会立刻被上下限再次判出去，救援就失效了。
     if (verdict === "down") {

@@ -1,6 +1,6 @@
 import type { FeedTag } from "../../src/server/feed.ts";
 
-// 新料列表和条目详情共用的展示规则：信源中文名、北京时间、互动数据、标签。
+// 情报列表和条目详情共用的展示规则：信源中文名、北京时间、互动数据、标签。
 // 放在路由目录下而不是 app/components：它只服务这两页，避免把展示逻辑混进通用组件。
 
 const SOURCE_LABELS: Record<string, string> = {

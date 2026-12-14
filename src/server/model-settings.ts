@@ -19,6 +19,7 @@ export const MODEL_SETTING_KEYS = {
   scoreWeight: "score_weight",
   freshnessWeight: "freshness_weight",
   freshnessHalfLifeDays: "freshness_half_life_days",
+  pickMinScore: "pick_min_score",
   holdoutEvaluationCount: "holdout_evaluation_count",
 } as const;
 
@@ -57,6 +58,8 @@ export interface ModelSettings {
   scoreWeight: number;
   freshnessWeight: number;
   freshnessHalfLifeDays: number;
+  /** 精选门槛：排序分百分制整数达到它才进精选（有 👍 的条目不受门槛限制）。 */
+  pickMinScore: number;
   holdoutEvaluationCount: number;
 }
 
@@ -72,6 +75,7 @@ export const DEFAULT_MODEL_SETTINGS: ModelSettings = {
   scoreWeight: 0.7,
   freshnessWeight: 0.3,
   freshnessHalfLifeDays: 14,
+  pickMinScore: 75,
   holdoutEvaluationCount: 0,
 };
 
@@ -102,6 +106,12 @@ const patchSchema = z
       .number()
       .positive("新鲜度半衰期必须大于 0")
       .max(3650, "新鲜度半衰期最多 3650 天")
+      .optional(),
+    pickMinScore: z
+      .number()
+      .int("精选门槛必须是整数")
+      .min(0, "精选门槛不能小于 0")
+      .max(100, "精选门槛不能大于 100")
       .optional(),
   })
   .strict();
@@ -213,6 +223,12 @@ export function readModelSettings(db: DatabaseSync): ModelSettings {
       MODEL_SETTING_KEYS.freshnessHalfLifeDays,
       DEFAULT_MODEL_SETTINGS.freshnessHalfLifeDays,
     ),
+    pickMinScore: readInteger(
+      stored,
+      MODEL_SETTING_KEYS.pickMinScore,
+      DEFAULT_MODEL_SETTINGS.pickMinScore,
+      (value) => value >= 0 && value <= 100,
+    ),
     holdoutEvaluationCount: readInteger(
       stored,
       MODEL_SETTING_KEYS.holdoutEvaluationCount,
@@ -274,6 +290,9 @@ export function updateModelSettings(db: DatabaseSync, patch: unknown): ModelSett
   }
   if (data.freshnessHalfLifeDays !== undefined) {
     values.push([MODEL_SETTING_KEYS.freshnessHalfLifeDays, String(data.freshnessHalfLifeDays)]);
+  }
+  if (data.pickMinScore !== undefined) {
+    values.push([MODEL_SETTING_KEYS.pickMinScore, String(data.pickMinScore)]);
   }
 
   if (values.length) {
