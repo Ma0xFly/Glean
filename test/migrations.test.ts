@@ -10,6 +10,7 @@ const EXPECTED_TABLES = [
   "engagement_limits",
   "exception_rules",
   "feedback",
+  "item_recommendations",
   "item_tags",
   "items",
   "keywords",

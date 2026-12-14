@@ -52,19 +52,17 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** 全文和字幕可能很长：默认折叠，展开后限高滚动，避免整页被一段文本撑坏。 */
-function LongText({ text, label }: { text: string | null; label: string }) {
-  if (!text) return <p className="text-ink-4">暂无{label}</p>;
+/** 推荐理由和原文简介都是一段正文；没内容时用各自的占位文案。 */
+function TextSection({ title, text, missing }: { title: string; text: string | null; missing: string }) {
   return (
-    <details className="well rounded-panel">
-      <summary className="flex cursor-pointer select-none items-center justify-between gap-3 px-4 py-3 text-[13px] font-medium text-ink-2 [&::-webkit-details-marker]:hidden">
-        <span>点击展开</span>
-        <span className="text-[12px] font-normal text-ink-4">{text.length} 字</span>
-      </summary>
-      <div className="max-h-[70vh] overflow-y-auto whitespace-pre-wrap border-t border-line-soft px-4 py-4 text-[13.5px] leading-relaxed text-ink-2">
-        {text}
-      </div>
-    </details>
+    <section className="mt-6">
+      <h2 className="text-[12px] font-semibold text-accent">{title}</h2>
+      {text ? (
+        <p className="mt-2 whitespace-pre-wrap text-[15.5px] leading-[1.8] text-ink">{text}</p>
+      ) : (
+        <p className="mt-2 text-[13.5px] text-ink-4">{missing}</p>
+      )}
+    </section>
   );
 }
 
@@ -320,26 +318,12 @@ export default function Item() {
           </a>
         </div>
 
-        <section className="mt-6">
-          <h2 className="text-[12px] font-semibold text-accent">简介</h2>
-          {item.summary ? (
-            <p className="mt-2 whitespace-pre-wrap text-[15.5px] leading-[1.8] text-ink">{item.summary}</p>
-          ) : (
-            <p className="mt-2 text-[13.5px] text-ink-4">暂无简介</p>
-          )}
-        </section>
+        <TextSection title="推荐理由" text={item.recommendation} missing="正在生成推荐理由…" />
+        <TextSection title="原文简介" text={item.summary} missing="暂无简介" />
 
         <FeedbackPanel item={item} />
 
         <ModelSection item={item} />
-
-        <Section title="全文">
-          <LongText text={item.content} label="全文" />
-        </Section>
-
-        <Section title="字幕">
-          <LongText text={item.transcript} label="字幕" />
-        </Section>
       </ReadingLayout>
     </div>
   );

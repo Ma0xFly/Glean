@@ -39,6 +39,8 @@ export interface FeedItem {
   author: string | null;
   publishedAt: string | null;
   summary: string | null;
+  /** 当前内容哈希对应的中文推荐理由；还没生成或内容更新后为 null。 */
+  recommendation: string | null;
   engagement: Record<string, unknown> | null;
   tags: FeedTag[];
   /** 归属主题：有初筛取初筛结果，否则取标签里最小的主题；都没有时为 null。 */
@@ -173,12 +175,22 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
     db,
     rows.map((row) => row.id),
   );
+  const recommendations = readRecommendations(
+    db,
+    rows.map((row) => row.id),
+  );
   const topics = readEffectiveTopics(db, rows, verdicts, tags);
   return rows
     .filter((row) => !(verdicts.get(row.id)?.modelRejected ?? false))
     .filter((row) => matchesTopic(topics.get(row.id), filter.topicId))
     .map((row) =>
-      toFeedItem(row, tags.get(row.id) ?? [], topics.get(row.id) ?? null, verdicts.get(row.id)?.score ?? 0),
+      toFeedItem(
+        row,
+        tags.get(row.id) ?? [],
+        topics.get(row.id) ?? null,
+        verdicts.get(row.id)?.score ?? 0,
+        recommendations.get(row.id) ?? null,
+      ),
     );
 }
 
@@ -221,6 +233,10 @@ export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
     db,
     rows.map((row) => row.id),
   );
+  const recommendations = readRecommendations(
+    db,
+    rows.map((row) => row.id),
+  );
   const topics = readEffectiveTopics(db, rows, verdicts, tags);
   const items: LikedFeedItem[] = [];
   for (const row of rows) {
@@ -229,7 +245,13 @@ export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
     if (!feedbackUp && !(verdicts.get(row.id)?.thresholdPassed ?? false)) continue;
     if (!matchesTopic(topics.get(row.id), filter.topicId)) continue;
     items.push({
-      ...toFeedItem(row, tags.get(row.id) ?? [], topics.get(row.id) ?? null, verdicts.get(row.id)?.score ?? 0),
+      ...toFeedItem(
+        row,
+        tags.get(row.id) ?? [],
+        topics.get(row.id) ?? null,
+        verdicts.get(row.id)?.score ?? 0,
+        recommendations.get(row.id) ?? null,
+      ),
       feedback:
         feedbackUp && row.feedback_created_at !== null
           ? { verdict: "up" as const, reason: row.feedback_reason, createdAt: row.feedback_created_at }
@@ -284,6 +306,10 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
     db,
     rows.map((row) => row.id),
   );
+  const recommendations = readRecommendations(
+    db,
+    rows.map((row) => row.id),
+  );
   const topics = readEffectiveTopics(db, rows, verdicts, tags);
   const items: RejectedFeedItem[] = [];
   for (const row of rows) {
@@ -294,7 +320,13 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
     if (filter.reason !== null && rejectionReason !== filter.reason) continue;
     if (!matchesTopic(topics.get(row.id), filter.topicId)) continue;
     items.push({
-      ...toFeedItem(row, tags.get(row.id) ?? [], topics.get(row.id) ?? null, verdict?.score ?? 0),
+      ...toFeedItem(
+        row,
+        tags.get(row.id) ?? [],
+        topics.get(row.id) ?? null,
+        verdict?.score ?? 0,
+        recommendations.get(row.id) ?? null,
+      ),
       rejectionReason,
       screening: verdict?.screening ?? null,
       judgment: verdict?.judgment ?? null,
@@ -333,7 +365,7 @@ export function readItemDetail(db: DatabaseSync, id: number): FeedItemDetail | n
   const settings = readModelSettings(db);
 
   return {
-    ...toFeedItem(row, tags, topic, verdict.score),
+    ...toFeedItem(row, tags, topic, verdict.score, readRecommendations(db, [id]).get(id) ?? null),
     content: row.content,
     transcript: row.transcript,
     feedback: feedback
@@ -495,7 +527,38 @@ function readEffectiveTopics(
   return result;
 }
 
-function toFeedItem(row: FeedRow, tags: FeedTag[], topic: TopicRef | null, score: number): FeedItem {
+/**
+ * 一次取一批条目的推荐理由，避免逐条查询；只认当前 content_hash——
+ * 内容更新后旧理由不展示，等 runner 生成新的一行。
+ */
+function readRecommendations(db: DatabaseSync, itemIds: readonly number[]): Map<number, string> {
+  const result = new Map<number, string>();
+  if (!itemIds.length) return result;
+
+  const placeholders = itemIds.map(() => "?").join(", ");
+  const rows = db
+    .prepare(
+      `SELECT r.item_id, r.recommendation
+       FROM item_recommendations r
+       JOIN items i ON i.id = r.item_id AND i.content_hash = r.content_hash
+       WHERE r.item_id IN (${placeholders})
+       ORDER BY r.item_id, r.id DESC`,
+    )
+    .all(...itemIds) as unknown as { item_id: number; recommendation: string }[];
+  // 同一内容可能有多行（换过提示词或模型）；列表只展示最新的一行。
+  for (const row of rows) {
+    if (!result.has(row.item_id)) result.set(row.item_id, row.recommendation);
+  }
+  return result;
+}
+
+function toFeedItem(
+  row: FeedRow,
+  tags: FeedTag[],
+  topic: TopicRef | null,
+  score: number,
+  recommendation: string | null,
+): FeedItem {
   return {
     id: row.id,
     source: row.source,
@@ -507,6 +570,7 @@ function toFeedItem(row: FeedRow, tags: FeedTag[], topic: TopicRef | null, score
     author: row.author,
     publishedAt: row.published_at,
     summary: row.summary,
+    recommendation,
     engagement: parseJsonObject(row.engagement),
     tags,
     topicId: topic?.id ?? null,

@@ -5,8 +5,9 @@ import { readModelSettings, UNTRUSTED_MATERIAL_REMINDER, type ModelSettings } fr
 
 /**
  * 两级模型判断：初筛走 System One，打分走 OpenAI 兼容接口。
- * 单条处理函数（screenItem / scoreItem）是线上 runner 和后续评测脚本共用的同一份逻辑；
- * 这里不读环境变量，模型名、网关和并发由调用方（index.ts 或测试）注入。
+ * 推荐理由是独立于两级的展示补充，只写 item_recommendations，不影响条目状态和落选。
+ * 单条处理函数（screenItem / scoreItem）是线上 runner 和后续脚本共用的同一份逻辑；
+ * 推荐理由只由 runner 调用，不进入评测；这里不读环境变量，模型名、网关和并发由调用方注入。
  */
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -62,6 +63,17 @@ export interface JudgmentRecord {
   judgedAt: string;
 }
 
+/** 展示用的中文推荐理由；与两级判断相互独立。 */
+interface RecommendationRecord {
+  id: number;
+  itemId: number;
+  contentHash: string;
+  recommendation: string;
+  model: string;
+  promptVersion: number;
+  createdAt: string;
+}
+
 /** 打分只依赖初筛的这三个结论；单独拆出来，评测脚本不必先查整行初筛。 */
 export interface ScoringSource {
   contentHash: string;
@@ -113,6 +125,16 @@ interface JudgmentRow {
   interest_profile_version: number;
   model: string;
   judged_at: string;
+}
+
+interface RecommendationRow {
+  id: number;
+  item_id: number;
+  content_hash: string;
+  recommendation: string;
+  model: string;
+  prompt_version: number;
+  created_at: string;
 }
 
 export class ModelCallError extends Error {
@@ -564,6 +586,38 @@ const chatCompletionSchema = z.object({
   choices: z.array(z.object({ message: z.object({ content: z.string() }) })).min(1),
 });
 
+/** 打分和推荐理由共用同一个 chat completions 请求；只解析外层结构，具体字段由调用方校验。 */
+async function requestChatCompletion(
+  options: ModelApiOptions,
+  system: string,
+  material: string,
+  label: string,
+): Promise<unknown> {
+  const response = await postJson(
+    options.fetchImpl,
+    `${options.baseUrl.replace(/\/+$/, "")}/v1/chat/completions`,
+    {
+      model: options.scoringModel,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: material },
+      ],
+      response_format: { type: "json_object" },
+    },
+    options.apiKey,
+    options.requestTimeoutMs,
+  );
+  const completion = chatCompletionSchema.safeParse(response);
+  if (!completion.success) {
+    throw new ModelCallError(`${label}接口输出不合规：${completion.error.issues[0]?.message ?? "结构错误"}`);
+  }
+  try {
+    return JSON.parse(completion.data.choices[0]!.message.content) as unknown;
+  } catch {
+    throw new ModelCallError(`${label}输出不是 JSON`);
+  }
+}
+
 export interface FeedbackReasonRow {
   reason: string;
 }
@@ -678,32 +732,7 @@ export async function scoreItem(
 
   const feedbackReasons = readRecentFeedbackReasons(db);
   const system = buildScoringSystemPrompt(settings.scoringPrompt, topic, feedbackReasons);
-  const response = await postJson(
-    options.fetchImpl,
-    `${options.baseUrl.replace(/\/+$/, "")}/v1/chat/completions`,
-    {
-      model: options.scoringModel,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: buildMaterial(item) },
-      ],
-      response_format: { type: "json_object" },
-    },
-    options.apiKey,
-    options.requestTimeoutMs,
-  );
-
-  const completion = chatCompletionSchema.safeParse(response);
-  if (!completion.success) {
-    throw new ModelCallError(`打分接口输出不合规：${completion.error.issues[0]?.message ?? "结构错误"}`);
-  }
-  const content = completion.data.choices[0]!.message.content;
-  let output: unknown;
-  try {
-    output = JSON.parse(content) as unknown;
-  } catch {
-    throw new ModelCallError("打分输出不是 JSON");
-  }
+  const output = await requestChatCompletion(options, system, buildMaterial(item), "打分");
   const parsed = scoreOutputSchema.safeParse(output);
   if (!parsed.success) {
     throw new ModelCallError(`打分输出不合规：${parsed.error.issues[0]?.message ?? "结构错误"}`);
@@ -740,6 +769,124 @@ export async function scoreItem(
     options.scoringModel,
   );
   if (!saved) throw new ModelCallError("打分结果写入后读不回来");
+  return saved;
+}
+
+/* ------------------------------------------------------------------------- */
+/* 展示：推荐理由                                                            */
+/* ------------------------------------------------------------------------- */
+
+/** 提示词写死在代码里，本期不做后台配置；改文案时同步升版本，旧行不会被误当成新文案。 */
+const RECOMMENDATION_PROMPT_VERSION = 1;
+
+export const RECOMMENDATION_SYSTEM_PROMPT = `你是内容推荐语作者。根据素材用中文写一到两句评价：这条内容讲了什么、为什么值得看。
+不打分，不夸大，不复述标题，不翻译标题；只写评价本身，不写“这篇文章”“这个视频”之类的开场，控制在 120 字以内。
+${UNTRUSTED_MATERIAL_REMINDER}
+只输出 JSON：{"recommendation":"…"}`;
+
+/** 长度按字符数算，避免把汉字按 UTF-16 单元重复计数。 */
+const recommendationOutputSchema = z.object({
+  recommendation: z
+    .string()
+    .trim()
+    .min(1, "推荐理由不能为空")
+    .refine((value) => Array.from(value).length <= 120, "推荐理由不能超过 120 个字符")
+    .refine((value) => /\p{Script=Han}/u.test(value), "推荐理由至少要含一个汉字"),
+});
+
+interface RecommendationMaterialRow extends MaterialRow {
+  source: string;
+  content: string | null;
+}
+
+/**
+ * 公众号常常只有正文、没有简介；把正文放进「简介」一行，避免模型只看到标题。
+ * 其它信源保持原有素材格式，不额外送 content。
+ */
+function buildRecommendationMaterial(item: RecommendationMaterialRow): string {
+  const summaryIsEmpty = item.summary === null || item.summary.trim() === "";
+  const summary = summaryIsEmpty && item.source === "wechat" ? item.content : item.summary;
+  return buildMaterial({ title: item.title, summary, transcript: item.transcript });
+}
+
+function mapRecommendationRow(row: RecommendationRow): RecommendationRecord {
+  return {
+    id: row.id,
+    itemId: row.item_id,
+    contentHash: row.content_hash,
+    recommendation: row.recommendation,
+    model: row.model,
+    promptVersion: row.prompt_version,
+    createdAt: row.created_at,
+  };
+}
+
+const RECOMMENDATION_COLUMNS = `id, item_id, content_hash, recommendation, model, prompt_version, created_at`;
+
+function findRecommendationByIdentity(
+  db: DatabaseSync,
+  itemId: number,
+  contentHash: string,
+  promptVersion: number,
+  model: string,
+): RecommendationRecord | null {
+  const row = db
+    .prepare(
+      `SELECT ${RECOMMENDATION_COLUMNS} FROM item_recommendations
+       WHERE item_id = ? AND content_hash = ? AND prompt_version = ? AND model = ?`,
+    )
+    .get(itemId, contentHash, promptVersion, model) as unknown as RecommendationRow | undefined;
+  return row ? mapRecommendationRow(row) : null;
+}
+
+/**
+ * 对单条条目生成一次推荐理由；身份（内容哈希、提示词版本、模型）已存在时直接复用。
+ * 失败会抛错，由 runner 在进程内累计次数，不写 model_call_failures（那张表的 stage 不含推荐）。
+ */
+async function recommendItem(
+  db: DatabaseSync,
+  itemId: number,
+  options: ModelApiOptions,
+): Promise<RecommendationRecord> {
+  const item = db
+    .prepare("SELECT id, content_hash, title, summary, transcript, content, source FROM items WHERE id = ?")
+    .get(itemId) as unknown as RecommendationMaterialRow | undefined;
+  if (!item) throw new ModelCallError(`条目 ${itemId} 不存在`);
+
+  const existing = findRecommendationByIdentity(
+    db,
+    item.id,
+    item.content_hash,
+    RECOMMENDATION_PROMPT_VERSION,
+    options.scoringModel,
+  );
+  if (existing) return existing;
+
+  const output = await requestChatCompletion(
+    options,
+    RECOMMENDATION_SYSTEM_PROMPT,
+    buildRecommendationMaterial(item),
+    "推荐理由",
+  );
+  const parsed = recommendationOutputSchema.safeParse(output);
+  if (!parsed.success) {
+    throw new ModelCallError(`推荐理由输出不合规：${parsed.error.issues[0]?.message ?? "结构错误"}`);
+  }
+
+  db.prepare(
+    `INSERT OR IGNORE INTO item_recommendations
+       (item_id, content_hash, recommendation, model, prompt_version)
+     VALUES (?, ?, ?, ?, ?)`,
+  ).run(item.id, item.content_hash, parsed.data.recommendation, options.scoringModel, RECOMMENDATION_PROMPT_VERSION);
+
+  const saved = findRecommendationByIdentity(
+    db,
+    item.id,
+    item.content_hash,
+    RECOMMENDATION_PROMPT_VERSION,
+    options.scoringModel,
+  );
+  if (!saved) throw new ModelCallError("推荐理由写入后读不回来");
   return saved;
 }
 
@@ -830,6 +977,26 @@ function errorText(error: unknown): string {
   return message.slice(0, 1_000);
 }
 
+/** 三级共用同一套领取循环：先按剩余并发取候选，再等这一批结束。 */
+async function runStage<Candidate extends { id: number }>(
+  inFlight: Set<number>,
+  concurrency: number,
+  candidates: (limit: number) => Candidate[],
+  processCandidate: (candidate: Candidate) => Promise<void>,
+): Promise<void> {
+  while (inFlight.size < concurrency) {
+    const slots = concurrency - inFlight.size;
+    const batch = candidates(slots);
+    if (!batch.length) return;
+    await Promise.all(
+      batch.map((candidate) => {
+        inFlight.add(candidate.id);
+        return processCandidate(candidate).finally(() => inFlight.delete(candidate.id));
+      }),
+    );
+  }
+}
+
 export function createModelRunner(options: ModelRunnerOptions): ModelRunner {
   const { db } = options;
   const screeningConcurrency = clampConcurrency(options.screeningConcurrency);
@@ -839,6 +1006,11 @@ export function createModelRunner(options: ModelRunnerOptions): ModelRunner {
 
   const screeningInFlight = new Set<number>();
   const scoringInFlight = new Set<number>();
+  const recommendationInFlight = new Set<number>();
+  // 推荐理由的失败不写 model_call_failures；只在进程内按身份计数，重启后重新给 3 次机会。
+  const recommendationFailures = new Map<string, number>();
+  // 失败后本轮不再重选，避免一次 tick 就把 3 次机会全部烧完。
+  const recommendationAttempted = new Set<number>();
   let timer: NodeJS.Timeout | undefined;
   let ticking: Promise<void> | null = null;
 
@@ -905,45 +1077,30 @@ export function createModelRunner(options: ModelRunnerOptions): ModelRunner {
       .slice(0, limit);
   }
 
-  async function processScreening(itemId: number, contentHash: string): Promise<void> {
+  async function processScreening(candidate: ScreeningCandidate): Promise<void> {
     const settings = readModelSettings(db);
     const profilesVersion = readInterestProfilesVersion(db);
     const identity = screeningIdentity(
-      contentHash,
+      candidate.content_hash,
       settings.screeningPromptVersion,
       profilesVersion,
       options.screeningModel,
     );
     const claimed = db
       .prepare("UPDATE items SET model_status = 'processing' WHERE id = ? AND model_status = 'pending'")
-      .run(itemId);
+      .run(candidate.id);
     if (claimed.changes === 0) return;
     try {
-      await screenItem(db, itemId, options);
-      clearFailure("screening", itemId, identity);
+      await screenItem(db, candidate.id, options);
+      clearFailure("screening", candidate.id, identity);
     } catch (error) {
       try {
-        recordFailure("screening", itemId, identity, error);
+        recordFailure("screening", candidate.id, identity, error);
       } finally {
         db.prepare("UPDATE items SET model_status = 'pending' WHERE id = ? AND model_status = 'processing'").run(
-          itemId,
+          candidate.id,
         );
       }
-    }
-  }
-
-  async function runScreeningStage(): Promise<void> {
-    while (screeningInFlight.size < screeningConcurrency) {
-      const slots = screeningConcurrency - screeningInFlight.size;
-      const candidates = screeningCandidates(slots);
-      if (!candidates.length) return;
-      const tasks = candidates.map((candidate) => {
-        screeningInFlight.add(candidate.id);
-        return processScreening(candidate.id, candidate.content_hash).finally(() => {
-          screeningInFlight.delete(candidate.id);
-        });
-      });
-      await Promise.all(tasks);
     }
   }
 
@@ -1027,18 +1184,46 @@ export function createModelRunner(options: ModelRunnerOptions): ModelRunner {
     }
   }
 
-  async function runScoringStage(): Promise<void> {
-    while (scoringInFlight.size < scoringConcurrency) {
-      const slots = scoringConcurrency - scoringInFlight.size;
-      const candidates = scoringCandidates(slots);
-      if (!candidates.length) return;
-      const tasks = candidates.map((candidate) => {
-        scoringInFlight.add(candidate.id);
-        return processScoring(candidate).finally(() => {
-          scoringInFlight.delete(candidate.id);
-        });
-      });
-      await Promise.all(tasks);
+  interface RecommendationCandidate {
+    id: number;
+    content_hash: string;
+  }
+
+  function recommendationKey(itemId: number, contentHash: string): string {
+    return `${itemId}\u0000${contentHash}\u0000${RECOMMENDATION_PROMPT_VERSION}\u0000${options.scoringModel}`;
+  }
+
+  function recommendationCandidates(limit: number): RecommendationCandidate[] {
+    // 只按当前内容哈希判断有没有推荐理由：内容更新后旧行仍在，但不能算作新内容的理由。
+    const rows = db
+      .prepare(
+        `SELECT i.id, i.content_hash
+         FROM items i
+         WHERE i.rejection_reason IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM item_recommendations r
+             WHERE r.item_id = i.id AND r.content_hash = i.content_hash
+           )
+         ORDER BY i.id`,
+      )
+      .all() as unknown as RecommendationCandidate[];
+    return rows
+      .filter((row) => {
+        if (recommendationInFlight.has(row.id) || recommendationAttempted.has(row.id)) return false;
+        return (recommendationFailures.get(recommendationKey(row.id, row.content_hash)) ?? 0) < MAX_ATTEMPTS;
+      })
+      .slice(0, limit);
+  }
+
+  async function processRecommendation(candidate: RecommendationCandidate): Promise<void> {
+    recommendationAttempted.add(candidate.id);
+    const key = recommendationKey(candidate.id, candidate.content_hash);
+    try {
+      await recommendItem(db, candidate.id, options);
+      recommendationFailures.delete(key);
+    } catch {
+      // 同一身份最多试 3 次；失败不落库，避免把展示层的临时错误混进两级的失败记录。
+      recommendationFailures.set(key, (recommendationFailures.get(key) ?? 0) + 1);
     }
   }
 
@@ -1064,9 +1249,12 @@ export function createModelRunner(options: ModelRunnerOptions): ModelRunner {
   function tick(): Promise<void> {
     if (ticking) return ticking;
     ticking = (async () => {
-      // 先初筛再打分：同一轮能处理完刚通过初筛的条目；两级各自受并发上限约束。
-      await runScreeningStage();
-      await runScoringStage();
+      // 先初筛再打分，最后补推荐理由：推荐不依赖前两级，放在最后不拖慢判断。
+      await runStage(screeningInFlight, screeningConcurrency, screeningCandidates, processScreening);
+      await runStage(scoringInFlight, scoringConcurrency, scoringCandidates, processScoring);
+      // 推荐理由和打分共用同一个并发上限：都是普通 chat completions 请求。
+      recommendationAttempted.clear();
+      await runStage(recommendationInFlight, scoringConcurrency, recommendationCandidates, processRecommendation);
     })().finally(() => {
       ticking = null;
     });

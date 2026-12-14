@@ -236,6 +236,21 @@ const MIGRATIONS: readonly string[] = [
     CHECK (purpose IN ('production', 'candidate'));
   CREATE INDEX model_screenings_purpose_idx ON model_screenings (purpose);
   `,
+  // 第 4 段：展示用的 AI 推荐理由。与 model_screenings 同风格，按内容哈希另存一行：
+  // 条目内容更新后旧理由不再匹配，runner 会为新内容另生成一条，不改 items 表结构。
+  // 这张表只服务展示，不参与 model_status、筛选、排序和落选判定。
+  `
+  CREATE TABLE item_recommendations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    content_hash TEXT NOT NULL,
+    recommendation TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_version INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    UNIQUE (item_id, content_hash, prompt_version, model)
+  ) STRICT;
+  `,
 ];
 
 export function openDatabase(filename: string): DatabaseSync {

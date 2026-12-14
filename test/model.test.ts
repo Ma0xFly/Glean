@@ -4,7 +4,7 @@ import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Serv
 import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import type { ModelRunnerOptions } from "../src/server/model.ts";
+import { RECOMMENDATION_SYSTEM_PROMPT, type ModelRunnerOptions } from "../src/server/model.ts";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "model-test-token";
@@ -39,10 +39,12 @@ interface Gateway {
   baseUrl: string;
   screeningRequests: Recorded<ScreeningRequest>[];
   chatRequests: Recorded<ChatRequest>[];
+  recommendationRequests: Recorded<ChatRequest>[];
   screeningPeak: number;
   chatPeak: number;
   onScreening?: ScreeningResponder;
   onChat?: ChatResponder;
+  onRecommendation?: ChatResponder;
   /** 等到同时有 limit 个请求在飞再一起放行；用于确定性地观察并发峰值。 */
   holdScreeningAtConcurrency(limit: number): void;
   holdChatAtConcurrency(limit: number): void;
@@ -55,6 +57,7 @@ interface Gateway {
 interface FeedItemPayload {
   id: number;
   title: string;
+  recommendation?: string | null;
   screening?: ScreeningPayload | null;
   judgment?: JudgmentPayload | null;
   modelRejected?: boolean;
@@ -150,6 +153,12 @@ function successfulChat(): unknown {
   };
 }
 
+function successfulRecommendation(): unknown {
+  return {
+    choices: [{ message: { content: JSON.stringify({ recommendation: "这条内容讲了具体做法，值得一看。" }) } }],
+  };
+}
+
 async function readRequestBody(stream: NodeJS.ReadableStream): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of stream) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
@@ -178,6 +187,7 @@ async function startGateway(): Promise<Gateway> {
     baseUrl: "",
     screeningRequests: [],
     chatRequests: [],
+    recommendationRequests: [],
     screeningPeak: 0,
     chatPeak: 0,
     holdScreeningAtConcurrency(limit: number) {
@@ -231,8 +241,16 @@ async function startGateway(): Promise<Gateway> {
       }
 
       if (request.url === "/v1/chat/completions") {
+        // 推荐理由和打分共用同一个接口，假网关按 system 提示词分流。
+        const chat = body as ChatRequest;
+        if (chat.messages[0]?.content === RECOMMENDATION_SYSTEM_PROMPT) {
+          const recommendationIndex = gateway.recommendationRequests.length;
+          gateway.recommendationRequests.push({ body: chat, headers: request.headers });
+          respond(gateway.onRecommendation?.(chat, recommendationIndex) ?? successfulRecommendation());
+          return;
+        }
         const index = gateway.chatRequests.length;
-        gateway.chatRequests.push({ body: body as ChatRequest, headers: request.headers });
+        gateway.chatRequests.push({ body: chat, headers: request.headers });
         chatActive += 1;
         gateway.chatPeak = Math.max(gateway.chatPeak, chatActive);
         try {
@@ -1154,4 +1172,191 @@ test("内容更新后会重新初筛和打分；内容不变重复入库不重�
   assert.equal(stored.screenings.length, 2);
   assert.equal(new Set(stored.screenings.map((row) => row.content_hash)).size, 2);
   assert.equal(stored.judgments, 2);
+});
+
+test("推荐理由按当前内容生成入库，列表和详情都能读到；公众号用正文补简介", async (t) => {
+  const { gateway, server } = await startHarness(t);
+  await createTopic(server, "主题", "兴趣画像");
+  gateway.onRecommendation = (body) => {
+    const material = body.messages.find((message) => message.role === "user")?.content ?? "";
+    return {
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              recommendation: material.includes("公众号正文") ? "公众号推荐理由" : "视频推荐理由",
+            }),
+          },
+        },
+      ],
+    };
+  };
+
+  const videoId = pushedId(
+    await push(server, "bilibili", [
+      item({ title: "视频标题", summary: "一条简介", transcript: "一段字幕" }),
+    ]),
+  );
+  const wechatId = pushedId(
+    await push(server, "wechat", [item({ title: "公众号标题", author: "账号", content: "公众号正文" })]),
+  );
+
+  await runnerOf(server).tick();
+
+  assert.equal(gateway.recommendationRequests.length, 2);
+  for (const request of gateway.recommendationRequests) {
+    assert.equal(request.body.model, SCORING_MODEL);
+    assert.deepEqual(request.body.response_format, { type: "json_object" });
+    assert.equal(request.body.messages[0]?.content, RECOMMENDATION_SYSTEM_PROMPT);
+  }
+  const materials = gateway.recommendationRequests.map(
+    (request) => request.body.messages.find((message) => message.role === "user")!.content,
+  );
+  assert.ok(
+    materials.some(
+      (text) =>
+        text.includes("标题：视频标题") && text.includes("简介：一条简介") && text.includes("字幕：一段字幕"),
+    ),
+  );
+  assert.ok(materials.some((text) => text.includes("标题：公众号标题") && text.includes("简介：公众号正文")));
+
+  const stored = withDb(server, (db) =>
+    db
+      .prepare("SELECT item_id, recommendation, model, prompt_version FROM item_recommendations ORDER BY item_id")
+      .all() as unknown as {
+      item_id: number;
+      recommendation: string;
+      model: string;
+      prompt_version: number;
+    }[],
+  );
+  assert.deepEqual(
+    stored.map((row) => [row.item_id, row.recommendation, row.model, row.prompt_version]),
+    [
+      [videoId, "视频推荐理由", SCORING_MODEL, 1],
+      [wechatId, "公众号推荐理由", SCORING_MODEL, 1],
+    ],
+  );
+
+  const feed = await freshFeed(server);
+  const byId = new Map(feed.body.items.map((entry) => [entry.id, entry]));
+  assert.equal(byId.get(videoId)?.recommendation, "视频推荐理由");
+  assert.equal(byId.get(wechatId)?.recommendation, "公众号推荐理由");
+  const liked = await requestJson<{ items: FeedItemPayload[] }>(`${server.baseUrl}/api/feed?view=liked`);
+  const likedById = new Map(liked.body.items.map((entry) => [entry.id, entry]));
+  assert.equal(likedById.get(videoId)?.recommendation, "视频推荐理由");
+  assert.equal(likedById.get(wechatId)?.recommendation, "公众号推荐理由");
+  assert.equal((await detail(server, videoId)).body.item.recommendation, "视频推荐理由");
+  assert.equal((await detail(server, wechatId)).body.item.recommendation, "公众号推荐理由");
+});
+
+test("内容更新后为新内容哈希重新生成推荐理由，列表只显示新理由", async (t) => {
+  const { gateway, server } = await startHarness(t);
+  await createTopic(server, "主题", "兴趣画像");
+  gateway.onRecommendation = (body) => {
+    const material = body.messages.find((message) => message.role === "user")?.content ?? "";
+    return {
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              recommendation: material.includes("第二版字幕") ? "第二版推荐理由" : "第一版推荐理由",
+            }),
+          },
+        },
+      ],
+    };
+  };
+
+  const url = `https://example.com/${randomUUID()}`;
+  const first = await push(server, "bilibili", [
+    item({ title: "第一版标题", summary: "简介", transcript: "第一版字幕", url }),
+  ]);
+  const itemId = pushedId(first);
+  await runnerOf(server).tick();
+  assert.equal(gateway.recommendationRequests.length, 1);
+
+  const changed = await push(server, "bilibili", [
+    item({ title: "第二版标题", summary: "简介", transcript: "第二版字幕", url }),
+  ]);
+  assert.equal(changed.body.results[0]!.outcome, "updated");
+  await runnerOf(server).tick();
+  assert.equal(gateway.recommendationRequests.length, 2);
+  const secondMaterial = gateway.recommendationRequests[1]!.body.messages.find(
+    (message) => message.role === "user",
+  )!.content;
+  assert.match(secondMaterial, /第二版字幕/);
+
+  const stored = withDb(server, (db) =>
+    db
+      .prepare("SELECT content_hash, recommendation FROM item_recommendations WHERE item_id = ? ORDER BY id")
+      .all(itemId) as unknown as { content_hash: string; recommendation: string }[],
+  );
+  assert.deepEqual(
+    stored.map((row) => row.recommendation),
+    ["第一版推荐理由", "第二版推荐理由"],
+  );
+  assert.equal(new Set(stored.map((row) => row.content_hash)).size, 2);
+
+  const feed = await freshFeed(server);
+  assert.equal(feed.body.items.find((entry) => entry.id === itemId)?.recommendation, "第二版推荐理由");
+  assert.equal((await detail(server, itemId)).body.item.recommendation, "第二版推荐理由");
+});
+
+test("推荐理由失败不写表、不碰两级失败表，同一身份试满 3 次后停止", async (t) => {
+  const { gateway, server } = await startHarness(t);
+  await createTopic(server, "主题", "兴趣画像");
+  gateway.onRecommendation = (_body, index) => {
+    const content =
+      index === 0
+        ? "不是 JSON"
+        : index === 1
+          ? JSON.stringify({ recommendation: "超".repeat(121) })
+          : JSON.stringify({ recommendation: "only ascii" });
+    return { choices: [{ message: { content } }] };
+  };
+
+  const itemId = pushedId(await push(server, "bilibili", [item({ summary: "简介" })]));
+  // 每次 tick 最多试一次，失败的条目不会在本轮被反复重选。
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await runnerOf(server).tick();
+    assert.equal(gateway.recommendationRequests.length, attempt);
+  }
+  await runnerOf(server).tick();
+  assert.equal(gateway.recommendationRequests.length, 3);
+  withDb(server, (db) => {
+    assert.equal(countRows(db, "SELECT COUNT(*) AS count FROM item_recommendations"), 0);
+    assert.equal(countRows(db, "SELECT COUNT(*) AS count FROM model_call_failures"), 0);
+    assert.equal(itemStatus(db, itemId), "done");
+  });
+  const feed = await freshFeed(server);
+  assert.equal(feed.body.items.find((entry) => entry.id === itemId)?.recommendation, null);
+  assert.equal((await detail(server, itemId)).body.item.recommendation, null);
+});
+
+test("推荐理由输出必须非空、不超过 120 字且含汉字", async (t) => {
+  const { gateway, server } = await startHarness(t);
+  await createTopic(server, "主题", "兴趣画像");
+  gateway.onRecommendation = (body) => {
+    const material = body.messages.find((message) => message.role === "user")?.content ?? "";
+    const recommendation = material.includes("标题：空理由")
+      ? " "
+      : material.includes("标题：超长理由")
+        ? "超".repeat(121)
+        : "only ascii";
+    return { choices: [{ message: { content: JSON.stringify({ recommendation }) } }] };
+  };
+
+  await push(server, "bilibili", [
+    item({ title: "空理由" }),
+    item({ title: "超长理由" }),
+    item({ title: "没有汉字" }),
+  ]);
+  await runnerOf(server).tick();
+
+  assert.equal(gateway.recommendationRequests.length, 3);
+  withDb(server, (db) => {
+    assert.equal(countRows(db, "SELECT COUNT(*) AS count FROM item_recommendations"), 0);
+    assert.equal(countRows(db, "SELECT COUNT(*) AS count FROM model_call_failures"), 0);
+  });
 });

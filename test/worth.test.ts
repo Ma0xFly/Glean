@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import type { ModelRunnerOptions } from "../src/server/model.ts";
+import { RECOMMENDATION_SYSTEM_PROMPT, type ModelRunnerOptions } from "../src/server/model.ts";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "worth-test-token";
@@ -388,6 +388,7 @@ async function startGateway(): Promise<Gateway> {
     for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
       questions?: { topic?: { criteria?: Record<string, string> } };
+      messages?: { role: string; content: string }[];
     };
     response.writeHead(200, { "Content-Type": "application/json" });
     if (request.url === "/v1/systemone") {
@@ -400,6 +401,14 @@ async function startGateway(): Promise<Gateway> {
             has_actionable_steps: { type: "noul", noul: 0.8 },
             topic: { type: "choice", choice, probabilities: { [choice]: 0.9, none: 0.1 }, confidence: 0.8 },
           },
+        }),
+      );
+      return;
+    }
+    if (body.messages?.[0]?.content === RECOMMENDATION_SYSTEM_PROMPT) {
+      response.end(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ recommendation: "推荐理由" }) } }],
         }),
       );
       return;

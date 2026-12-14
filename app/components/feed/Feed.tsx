@@ -105,7 +105,7 @@ function TimelineSlot({ at, children }: { at: string | null; children: ReactNode
 function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode; badge?: ReactNode }) {
   const publishedAt = formatBeijingTime(item.publishedAt);
   return (
-    <article className="relative min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4">
+    <article className="min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4">
       <header className="flex min-h-[22px] items-center gap-2 text-[12.5px] leading-[18px] text-ink-4">
         <span className="inline-flex h-[22px] shrink-0 items-center rounded-full bg-bg-sunk px-2 text-[11.5px] font-medium text-ink-3 ring-1 ring-inset ring-line-soft">
           {sourceLabel(item.source)}
@@ -118,20 +118,33 @@ function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode;
       </header>
 
       <h3 className="mt-1.5 text-[16.5px] font-semibold leading-[1.5] tracking-tight text-ink lg:text-[17px]">
-        <Link to={`/items/${item.id}`} className="after:absolute after:inset-0 after:content-['']">
+        <a
+          href={item.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="transition-colors hover:text-accent"
+        >
           {item.title}
-        </Link>
+        </a>
       </h3>
-      {item.summary ? (
-        <p className="mt-1 line-clamp-3 text-[13.5px] leading-[1.7] text-ink-3 lg:text-[14px]">{item.summary}</p>
-      ) : null}
+      {item.recommendation ? (
+        <p className="mt-1 line-clamp-3 text-[13.5px] leading-[1.7] text-ink-3 lg:text-[14px]">{item.recommendation}</p>
+      ) : (
+        <p className="mt-1 text-[13.5px] leading-[1.7] text-ink-4 lg:text-[14px]">正在生成推荐理由…</p>
+      )}
 
       <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <ItemTags tags={item.tags} />
+        <Link
+          to={`/items/${item.id}`}
+          className="shrink-0 text-[12px] text-ink-4 transition-colors hover:text-accent"
+        >
+          详情
+        </Link>
         <Engagement data={item.engagement} className="ml-auto" />
       </div>
 
-      {footer ? <div className="relative z-10">{footer}</div> : null}
+      {footer ? <div>{footer}</div> : null}
     </article>
   );
 }
