@@ -41,6 +41,8 @@ export interface FeedItem {
   summary: string | null;
   /** 当前内容哈希对应的中文推荐理由；还没生成或内容更新后为 null。 */
   recommendation: string | null;
+  /** 会不会生成推荐理由：候选只取没被规则、数字筛选或 👎 淘汰的条目，其余永远不会有。 */
+  recommendable: boolean;
   engagement: Record<string, unknown> | null;
   tags: FeedTag[];
   /** 归属主题：有初筛取初筛结果，否则取标签里最小的主题；都没有时为 null。 */
@@ -571,6 +573,7 @@ function toFeedItem(
     publishedAt: row.published_at,
     summary: row.summary,
     recommendation,
+    recommendable: row.rejection_reason === null,
     engagement: parseJsonObject(row.engagement),
     tags,
     topicId: topic?.id ?? null,

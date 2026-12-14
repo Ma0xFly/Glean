@@ -318,7 +318,12 @@ export default function Item() {
           </a>
         </div>
 
-        <TextSection title="推荐理由" text={item.recommendation} missing="正在生成推荐理由…" />
+        {/* 不会生成推荐理由的条目不能写「正在生成」，否则永远转圈。 */}
+        <TextSection
+          title="推荐理由"
+          text={item.recommendation}
+          missing={item.recommendable ? "正在生成推荐理由…" : "暂无推荐理由"}
+        />
         <TextSection title="原文简介" text={item.summary} missing="暂无简介" />
 
         <FeedbackPanel item={item} />

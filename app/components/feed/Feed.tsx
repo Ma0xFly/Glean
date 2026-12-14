@@ -127,11 +127,12 @@ function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode;
           {item.title}
         </a>
       </h3>
+      {/* 只有会进候选的条目才显示「正在生成」；被规则淘汰的条目永远不会有，占位会一直挂着。 */}
       {item.recommendation ? (
         <p className="mt-1 line-clamp-3 text-[13.5px] leading-[1.7] text-ink-3 lg:text-[14px]">{item.recommendation}</p>
-      ) : (
+      ) : item.recommendable ? (
         <p className="mt-1 text-[13.5px] leading-[1.7] text-ink-4 lg:text-[14px]">正在生成推荐理由…</p>
-      )}
+      ) : null}
 
       <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <ItemTags tags={item.tags} />
