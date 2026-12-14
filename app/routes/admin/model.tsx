@@ -136,7 +136,10 @@ export default function AdminModel() {
         </Card>
 
         <Card title="打分提示词" right={<span className="chip num">第 {settings.scoringPromptVersion} 版</span>}>
-          <Field label="固定部分" hint="程序会自动追加该主题兴趣画像和最近 20 条反馈原因；内容相同也会升版本（一次保存算一版）">
+          <Field
+            label="固定部分"
+            hint="程序会自动追加该主题兴趣画像和最近 20 条反馈原因；一次调用同时产出评分和推荐理由，提示词里要写清推荐语的要求；内容相同也会升版本（一次保存算一版）"
+          >
             <Textarea
               name="scoringPrompt"
               rows={12}

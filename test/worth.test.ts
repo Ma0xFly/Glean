@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { RECOMMENDATION_SYSTEM_PROMPT, type ModelRunnerOptions } from "../src/server/model.ts";
+import type { ModelRunnerOptions } from "../src/server/model.ts";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "worth-test-token";
@@ -405,19 +405,21 @@ async function startGateway(): Promise<Gateway> {
       );
       return;
     }
-    if (body.messages?.[0]?.content === RECOMMENDATION_SYSTEM_PROMPT) {
-      response.end(
-        JSON.stringify({
-          choices: [{ message: { content: JSON.stringify({ recommendation: "推荐理由" }) } }],
-        }),
-      );
-      return;
-    }
     gateway.chatRequests += 1;
     response.end(
       JSON.stringify({
         choices: [
-          { message: { content: JSON.stringify({ fit: 2, actionable: 1, reason: "理由", highlights: "要点" }) } },
+          {
+            message: {
+              content: JSON.stringify({
+                fit: 2,
+                actionable: 1,
+                reason: "理由",
+                highlights: "要点",
+                recommendation: "推荐理由",
+              }),
+            },
+          },
         ],
       }),
     );
@@ -461,14 +463,14 @@ test("每次带提示词保存都升版本，新条目初筛行记录新版本",
   let settings = await putSettings(server, { screeningPrompt: "新的初筛提示词" });
   assert.equal(settings.status, 200);
   assert.equal(settings.body.screeningPromptVersion, 2);
-  assert.equal(settings.body.scoringPromptVersion, 1);
+  assert.equal(settings.body.scoringPromptVersion, 2);
 
   settings = await putSettings(server, { screeningPrompt: "新的初筛提示词" });
   assert.equal(settings.body.screeningPromptVersion, 3);
 
   settings = await putSettings(server, { scoringPrompt: "新的打分提示词" });
   assert.equal(settings.body.screeningPromptVersion, 3);
-  assert.equal(settings.body.scoringPromptVersion, 2);
+  assert.equal(settings.body.scoringPromptVersion, 3);
 
   const second = await push(server, "bilibili", [item({ title: "新条目", tagIds: [tagId] })]);
   const secondId = pushedId(second);
@@ -490,7 +492,7 @@ test("每次带提示词保存都升版本，新条目初筛行记录新版本",
   const raised = await putSettings(server, { fitMin: 3 });
   assert.equal(raised.status, 200);
   assert.equal(raised.body.screeningPromptVersion, 3);
-  assert.equal(raised.body.scoringPromptVersion, 2);
+  assert.equal(raised.body.scoringPromptVersion, 3);
   await server.modelRunner!.tick();
   assert.equal(gateway.screeningRequests, 2);
   assert.equal(gateway.chatRequests, 2);

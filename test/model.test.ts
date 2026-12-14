@@ -4,7 +4,7 @@ import { createServer, type IncomingHttpHeaders, type IncomingMessage, type Serv
 import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { RECOMMENDATION_SYSTEM_PROMPT, type ModelRunnerOptions } from "../src/server/model.ts";
+import type { ModelRunnerOptions } from "../src/server/model.ts";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "model-test-token";
@@ -39,12 +39,10 @@ interface Gateway {
   baseUrl: string;
   screeningRequests: Recorded<ScreeningRequest>[];
   chatRequests: Recorded<ChatRequest>[];
-  recommendationRequests: Recorded<ChatRequest>[];
   screeningPeak: number;
   chatPeak: number;
   onScreening?: ScreeningResponder;
   onChat?: ChatResponder;
-  onRecommendation?: ChatResponder;
   /** 等到同时有 limit 个请求在飞再一起放行；用于确定性地观察并发峰值。 */
   holdScreeningAtConcurrency(limit: number): void;
   holdChatAtConcurrency(limit: number): void;
@@ -58,6 +56,7 @@ interface FeedItemPayload {
   id: number;
   title: string;
   recommendation?: string | null;
+  recommendable?: boolean;
   screening?: ScreeningPayload | null;
   judgment?: JudgmentPayload | null;
   modelRejected?: boolean;
@@ -146,16 +145,11 @@ function successfulChat(): unknown {
             actionable: 2,
             reason: "有可照做的步骤",
             highlights: "先配置再验证",
+            recommendation: "这条内容讲了具体做法，值得一看。",
           }),
         },
       },
     ],
-  };
-}
-
-function successfulRecommendation(): unknown {
-  return {
-    choices: [{ message: { content: JSON.stringify({ recommendation: "这条内容讲了具体做法，值得一看。" }) } }],
   };
 }
 
@@ -187,7 +181,6 @@ async function startGateway(): Promise<Gateway> {
     baseUrl: "",
     screeningRequests: [],
     chatRequests: [],
-    recommendationRequests: [],
     screeningPeak: 0,
     chatPeak: 0,
     holdScreeningAtConcurrency(limit: number) {
@@ -241,14 +234,7 @@ async function startGateway(): Promise<Gateway> {
       }
 
       if (request.url === "/v1/chat/completions") {
-        // 推荐理由和打分共用同一个接口，假网关按 system 提示词分流。
         const chat = body as ChatRequest;
-        if (chat.messages[0]?.content === RECOMMENDATION_SYSTEM_PROMPT) {
-          const recommendationIndex = gateway.recommendationRequests.length;
-          gateway.recommendationRequests.push({ body: chat, headers: request.headers });
-          respond(gateway.onRecommendation?.(chat, recommendationIndex) ?? successfulRecommendation());
-          return;
-        }
         const index = gateway.chatRequests.length;
         gateway.chatRequests.push({ body: chat, headers: request.headers });
         chatActive += 1;
@@ -494,7 +480,7 @@ test("两级正常：初筛和打分写入正确的版本、模型与广告结�
   assert.equal(stored.judgment.is_ad, 0);
   assert.equal(stored.judgment.reason, "有可照做的步骤");
   assert.equal(stored.judgment.highlights, "先配置再验证");
-  assert.equal(stored.judgment.prompt_version, 1);
+  assert.equal(stored.judgment.prompt_version, 2);
   assert.equal(stored.judgment.interest_profile_version, 0);
   assert.equal(stored.judgment.model, SCORING_MODEL);
 
@@ -516,6 +502,7 @@ test("两级正常：初筛和打分写入正确的版本、模型与广告结�
   assert.equal(body.judgment?.model, SCORING_MODEL);
   assert.equal(body.modelRejected, false);
   assert.equal(body.rejectionDetail, null);
+  assert.equal(body.recommendable, true);
 });
 
 test("初筛输出不合规会重试；第二次合法则成功", async (t) => {
@@ -771,6 +758,8 @@ test("广告落选：不产生打分调用，离开新料，落选列表与详�
   assert.equal(rejectedItem.modelRejected, true);
   assert.equal(rejectedItem.screening?.isAd, 0.93);
   assert.equal(rejectedItem.judgment, null);
+  // 被初筛判为广告的条目不会进打分，也就永远不会有推荐理由，前端不该显示「正在生成」。
+  assert.equal(rejectedItem.recommendable, false);
 
   const response = await detail(server, itemId);
   assert.equal(response.body.item.rejectionReason, "below_threshold");
@@ -779,6 +768,7 @@ test("广告落选：不产生打分调用，离开新料，落选列表与详�
   assert.equal(response.body.item.screening?.isAd, 0.93);
   assert.equal(response.body.item.screening?.promptVersion, 1);
   assert.equal(response.body.item.judgment, null);
+  assert.equal(response.body.item.recommendable, false);
 });
 
 test("不属于任何主题落选：不产生打分调用，落选原因是不属于任何主题", async (t) => {
@@ -805,12 +795,15 @@ test("不属于任何主题落选：不产生打分调用，落选原因是不�
   assert.equal(rejected.body.items[0]?.rejectionDetail, "不属于任何主题");
   assert.equal(rejected.body.items[0]?.screening?.topicId, null);
   assert.equal(rejected.body.items[0]?.screening?.topicName, null);
+  // 没有主题的条目不会进打分，推荐理由占位也要关掉。
+  assert.equal(rejected.body.items[0]?.recommendable, false);
 
   const response = await detail(server, itemId);
   assert.equal(response.body.item.rejectionReason, "below_threshold");
   assert.equal(response.body.item.rejectionDetail, "不属于任何主题");
   assert.equal(response.body.item.screening?.topicId, null);
   assert.equal(response.body.item.judgment, null);
+  assert.equal(response.body.item.recommendable, false);
 });
 
 test("修改广告概率阈值立即影响读取，不会重新调用模型", async (t) => {
@@ -1174,17 +1167,21 @@ test("内容更新后会重新初筛和打分；内容不变重复入库不重�
   assert.equal(stored.judgments, 2);
 });
 
-test("推荐理由按当前内容生成入库，列表和详情都能读到；公众号用正文补简介", async (t) => {
+test("一次打分调用同时产出 judgment 和推荐理由，列表和详情都能读到", async (t) => {
   const { gateway, server } = await startHarness(t);
   await createTopic(server, "主题", "兴趣画像");
-  gateway.onRecommendation = (body) => {
+  gateway.onChat = (body) => {
     const material = body.messages.find((message) => message.role === "user")?.content ?? "";
     return {
       choices: [
         {
           message: {
             content: JSON.stringify({
-              recommendation: material.includes("公众号正文") ? "公众号推荐理由" : "视频推荐理由",
+              fit: 2,
+              actionable: 1,
+              reason: "有可照做的步骤",
+              highlights: "先配置再验证",
+              recommendation: material.includes("视频标题") ? "视频推荐理由" : "公众号推荐理由",
             }),
           },
         },
@@ -1203,13 +1200,15 @@ test("推荐理由按当前内容生成入库，列表和详情都能读到；�
 
   await runnerOf(server).tick();
 
-  assert.equal(gateway.recommendationRequests.length, 2);
-  for (const request of gateway.recommendationRequests) {
+  // 通过初筛的每个条目只产生一次打分调用；没有独立的推荐理由请求。
+  assert.equal(gateway.screeningRequests.length, 2);
+  assert.equal(gateway.chatRequests.length, 2);
+  for (const request of gateway.chatRequests) {
     assert.equal(request.body.model, SCORING_MODEL);
     assert.deepEqual(request.body.response_format, { type: "json_object" });
-    assert.equal(request.body.messages[0]?.content, RECOMMENDATION_SYSTEM_PROMPT);
+    assert.match(request.body.messages[0]?.content ?? "", /推荐语/);
   }
-  const materials = gateway.recommendationRequests.map(
+  const materials = gateway.chatRequests.map(
     (request) => request.body.messages.find((message) => message.role === "user")!.content,
   );
   assert.ok(
@@ -1218,10 +1217,10 @@ test("推荐理由按当前内容生成入库，列表和详情都能读到；�
         text.includes("标题：视频标题") && text.includes("简介：一条简介") && text.includes("字幕：一段字幕"),
     ),
   );
-  assert.ok(materials.some((text) => text.includes("标题：公众号标题") && text.includes("简介：公众号正文")));
+  assert.ok(materials.some((text) => text.includes("标题：公众号标题")));
 
-  const stored = withDb(server, (db) =>
-    db
+  const stored = withDb(server, (db) => ({
+    recommendations: db
       .prepare("SELECT item_id, recommendation, model, prompt_version FROM item_recommendations ORDER BY item_id")
       .all() as unknown as {
       item_id: number;
@@ -1229,14 +1228,17 @@ test("推荐理由按当前内容生成入库，列表和详情都能读到；�
       model: string;
       prompt_version: number;
     }[],
-  );
+    judgments: countRows(db, "SELECT COUNT(*) AS count FROM model_judgments"),
+  }));
   assert.deepEqual(
-    stored.map((row) => [row.item_id, row.recommendation, row.model, row.prompt_version]),
+    stored.recommendations.map((row) => [row.item_id, row.recommendation, row.model, row.prompt_version]),
     [
-      [videoId, "视频推荐理由", SCORING_MODEL, 1],
-      [wechatId, "公众号推荐理由", SCORING_MODEL, 1],
+      [videoId, "视频推荐理由", SCORING_MODEL, 2],
+      [wechatId, "公众号推荐理由", SCORING_MODEL, 2],
     ],
   );
+  // 两行同一次事务写入：judgment 和理由必须成对出现。
+  assert.equal(stored.judgments, 2);
 
   const feed = await freshFeed(server);
   const byId = new Map(feed.body.items.map((entry) => [entry.id, entry]));
@@ -1250,16 +1252,20 @@ test("推荐理由按当前内容生成入库，列表和详情都能读到；�
   assert.equal((await detail(server, wechatId)).body.item.recommendation, "公众号推荐理由");
 });
 
-test("内容更新后为新内容哈希重新生成推荐理由，列表只显示新理由", async (t) => {
+test("内容更新后按新内容重打一次分，列表只显示新推荐理由", async (t) => {
   const { gateway, server } = await startHarness(t);
   await createTopic(server, "主题", "兴趣画像");
-  gateway.onRecommendation = (body) => {
+  gateway.onChat = (body) => {
     const material = body.messages.find((message) => message.role === "user")?.content ?? "";
     return {
       choices: [
         {
           message: {
             content: JSON.stringify({
+              fit: 2,
+              actionable: 1,
+              reason: "理由",
+              highlights: "要点",
               recommendation: material.includes("第二版字幕") ? "第二版推荐理由" : "第一版推荐理由",
             }),
           },
@@ -1274,15 +1280,15 @@ test("内容更新后为新内容哈希重新生成推荐理由，列表只显�
   ]);
   const itemId = pushedId(first);
   await runnerOf(server).tick();
-  assert.equal(gateway.recommendationRequests.length, 1);
+  assert.equal(gateway.chatRequests.length, 1);
 
   const changed = await push(server, "bilibili", [
     item({ title: "第二版标题", summary: "简介", transcript: "第二版字幕", url }),
   ]);
   assert.equal(changed.body.results[0]!.outcome, "updated");
   await runnerOf(server).tick();
-  assert.equal(gateway.recommendationRequests.length, 2);
-  const secondMaterial = gateway.recommendationRequests[1]!.body.messages.find(
+  assert.equal(gateway.chatRequests.length, 2);
+  const secondMaterial = gateway.chatRequests[1]!.body.messages.find(
     (message) => message.role === "user",
   )!.content;
   assert.match(secondMaterial, /第二版字幕/);
@@ -1303,60 +1309,102 @@ test("内容更新后为新内容哈希重新生成推荐理由，列表只显�
   assert.equal((await detail(server, itemId)).body.item.recommendation, "第二版推荐理由");
 });
 
-test("推荐理由失败不写表、不碰两级失败表，同一身份试满 3 次后停止", async (t) => {
+test("已有 judgment 但没有推荐理由的条目会重打一次分补上理由", async (t) => {
+  const { gateway, server } = await startHarness(t);
+  const topicId = await createTopic(server, "主题", "兴趣画像");
+  const tagId = await createTag(server, topicId, "标签");
+  const pushed = await push(server, "bilibili", [item({ title: "老条目", tagIds: [tagId] })]);
+  const itemId = pushedId(pushed);
+
+  // 预置旧数据：初筛和 judgment 都在，理由行不存在（推荐理由原先是独立阶段）。
+  withDb(server, (db) => {
+    const row = db.prepare("SELECT content_hash FROM items WHERE id = ?").get(itemId) as {
+      content_hash: string;
+    };
+    db.prepare(
+      `INSERT INTO model_screenings
+         (item_id, content_hash, is_ad, has_actionable_steps, topic_id, topic_probabilities,
+          topic_confidence, prompt_version, interest_profiles_version, model)
+       VALUES (?, ?, 0.1, 0.8, ?, ?, 0.9, 1, ?, ?)`,
+    ).run(
+      itemId,
+      row.content_hash,
+      topicId,
+      JSON.stringify({ [`topic:${topicId}`]: 0.9, none: 0.1 }),
+      `${topicId}:0`,
+      SCREENING_MODEL,
+    );
+    db.prepare(
+      `INSERT INTO model_judgments
+         (item_id, topic_id, content_hash, interest_fit, actionability, is_ad, reason, highlights,
+          prompt_version, interest_profile_version, model)
+       VALUES (?, ?, ?, 2, 1, 0, '老理由', '老要点', 1, 0, ?)`,
+    ).run(itemId, topicId, row.content_hash, SCORING_MODEL);
+  });
+
+  await runnerOf(server).tick();
+
+  // 初筛已存在不重复调用；打分因缺理由行重打一次，新增一条 judgment 并补上理由。
+  assert.equal(gateway.screeningRequests.length, 0);
+  assert.equal(gateway.chatRequests.length, 1);
+  withDb(server, (db) => {
+    assert.equal(countRows(db, "SELECT COUNT(*) AS count FROM model_judgments WHERE item_id = ?", itemId), 2);
+    const recommendation = db
+      .prepare("SELECT recommendation, model, prompt_version FROM item_recommendations WHERE item_id = ?")
+      .get(itemId) as { recommendation: string; model: string; prompt_version: number };
+    assert.equal(recommendation.recommendation, "这条内容讲了具体做法，值得一看。");
+    assert.equal(recommendation.model, SCORING_MODEL);
+    assert.equal(recommendation.prompt_version, 2);
+  });
+  const feed = await freshFeed(server);
+  assert.equal(
+    feed.body.items.find((entry) => entry.id === itemId)?.recommendation,
+    "这条内容讲了具体做法，值得一看。",
+  );
+
+  // 补完后 judgment 和理由都是当前身份，不会再次重打。
+  await runnerOf(server).tick();
+  assert.equal(gateway.chatRequests.length, 1);
+});
+
+test("打分缺少推荐语、超长或不含汉字时按打分失败重试，3 次后停止", async (t) => {
   const { gateway, server } = await startHarness(t);
   await createTopic(server, "主题", "兴趣画像");
-  gateway.onRecommendation = (_body, index) => {
-    const content =
-      index === 0
-        ? "不是 JSON"
-        : index === 1
-          ? JSON.stringify({ recommendation: "超".repeat(121) })
-          : JSON.stringify({ recommendation: "only ascii" });
+  const base = { fit: 2, actionable: 1, reason: "理由", highlights: "要点" };
+  gateway.onChat = (body) => {
+    const material = body.messages.find((message) => message.role === "user")?.content ?? "";
+    const content = material.includes("标题：缺少推荐语")
+      ? JSON.stringify(base)
+      : material.includes("标题：超长推荐语")
+        ? JSON.stringify({ ...base, recommendation: "超".repeat(121) })
+        : JSON.stringify({ ...base, recommendation: "only ascii" });
     return { choices: [{ message: { content } }] };
   };
 
-  const itemId = pushedId(await push(server, "bilibili", [item({ summary: "简介" })]));
-  // 每次 tick 最多试一次，失败的条目不会在本轮被反复重选。
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    await runnerOf(server).tick();
-    assert.equal(gateway.recommendationRequests.length, attempt);
-  }
-  await runnerOf(server).tick();
-  assert.equal(gateway.recommendationRequests.length, 3);
-  withDb(server, (db) => {
-    assert.equal(countRows(db, "SELECT COUNT(*) AS count FROM item_recommendations"), 0);
-    assert.equal(countRows(db, "SELECT COUNT(*) AS count FROM model_call_failures"), 0);
-    assert.equal(itemStatus(db, itemId), "done");
-  });
-  const feed = await freshFeed(server);
-  assert.equal(feed.body.items.find((entry) => entry.id === itemId)?.recommendation, null);
-  assert.equal((await detail(server, itemId)).body.item.recommendation, null);
-});
-
-test("推荐理由输出必须非空、不超过 120 字且含汉字", async (t) => {
-  const { gateway, server } = await startHarness(t);
-  await createTopic(server, "主题", "兴趣画像");
-  gateway.onRecommendation = (body) => {
-    const material = body.messages.find((message) => message.role === "user")?.content ?? "";
-    const recommendation = material.includes("标题：空理由")
-      ? " "
-      : material.includes("标题：超长理由")
-        ? "超".repeat(121)
-        : "only ascii";
-    return { choices: [{ message: { content: JSON.stringify({ recommendation }) } }] };
-  };
-
-  await push(server, "bilibili", [
-    item({ title: "空理由" }),
-    item({ title: "超长理由" }),
+  const pushed = await push(server, "bilibili", [
+    item({ title: "缺少推荐语" }),
+    item({ title: "超长推荐语" }),
     item({ title: "没有汉字" }),
   ]);
+  const ids = [pushedId(pushed, 0), pushedId(pushed, 1), pushedId(pushed, 2)];
+
   await runnerOf(server).tick();
 
-  assert.equal(gateway.recommendationRequests.length, 3);
+  // 三种无效输出各自试满 3 次；失败不写半套数据（judgment 和理由必须成对）。
+  assert.equal(gateway.chatRequests.length, 9);
   withDb(server, (db) => {
+    assert.equal(countRows(db, "SELECT COUNT(*) AS count FROM model_judgments"), 0);
     assert.equal(countRows(db, "SELECT COUNT(*) AS count FROM item_recommendations"), 0);
-    assert.equal(countRows(db, "SELECT COUNT(*) AS count FROM model_call_failures"), 0);
+    const failures = db
+      .prepare("SELECT item_id, attempts, last_error FROM model_call_failures WHERE stage = 'scoring' ORDER BY item_id")
+      .all() as unknown as { item_id: number; attempts: number; last_error: string }[];
+    assert.deepEqual(
+      failures.map((row) => [row.item_id, row.attempts]),
+      ids.map((id) => [id, 3]),
+    );
+    for (const failure of failures) assert.match(failure.last_error, /打分输出不合规/);
   });
+
+  await runnerOf(server).tick();
+  assert.equal(gateway.chatRequests.length, 9);
 });

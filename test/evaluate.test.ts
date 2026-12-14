@@ -231,7 +231,13 @@ function chatResponse(fit: number, actionable: number): unknown {
     choices: [
       {
         message: {
-          content: JSON.stringify({ fit, actionable, reason: "测试理由", highlights: "测试要点" }),
+          content: JSON.stringify({
+            fit,
+            actionable,
+            reason: "测试理由",
+            highlights: "测试要点",
+            recommendation: "测试推荐语，值得一看。",
+          }),
         },
       },
     ],
@@ -832,7 +838,7 @@ test("开发集重跑：只有打分提示词版本变化才新增 chat 调用",
   });
   assert.equal(putResponse.status, 200);
   const settings = (await putResponse.json()) as { scoringPromptVersion: number };
-  assert.equal(settings.scoringPromptVersion, 2);
+  assert.equal(settings.scoringPromptVersion, 3);
 
   const second = await runEvaluation(options);
   assert.equal(second.exitCode, 0);
@@ -852,8 +858,8 @@ test("开发集重跑：只有打分提示词版本变化才新增 chat 调用",
     assert.deepEqual(
       versions.map((row) => ({ prompt_version: row.prompt_version, count: row.count })),
       [
-        { prompt_version: 1, count: 59 },
         { prompt_version: 2, count: 59 },
+        { prompt_version: 3, count: 59 },
       ],
     );
   } finally {

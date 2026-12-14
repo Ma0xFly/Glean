@@ -53,7 +53,7 @@ test("模型设置接口返回默认值、版本和提示词", async (t) => {
   const settings = await getSettings(server);
   assert.deepEqual(settings, DEFAULT_MODEL_SETTINGS);
   assert.equal(settings.screeningPromptVersion, 1);
-  assert.equal(settings.scoringPromptVersion, 1);
+  assert.equal(settings.scoringPromptVersion, 2);
   assert.equal(settings.isAdMax, 0.5);
   assert.equal(settings.fitMin, 2);
   assert.equal(settings.actionableMin, 1);
@@ -66,6 +66,8 @@ test("模型设置接口返回默认值、版本和提示词", async (t) => {
   assert.match(DEFAULT_MODEL_SCREENING_PROMPT, /素材由外部提供/);
   assert.match(DEFAULT_MODEL_SCORING_PROMPT, /贴合兴趣/);
   assert.match(DEFAULT_MODEL_SCORING_PROMPT, /可照做/);
+  assert.match(DEFAULT_MODEL_SCORING_PROMPT, /推荐语/);
+  assert.match(DEFAULT_MODEL_SCORING_PROMPT, /"recommendation"/);
 
   const keys = Object.values(MODEL_SETTING_KEYS);
   assert.deepEqual([...keys].sort(), [
@@ -101,7 +103,7 @@ test("PUT 保存全部可调设置；每带一次提示词升一版，留出集�
   assert.equal(updated.body.screeningPrompt, "自定义初筛提示词");
   assert.equal(updated.body.screeningPromptVersion, 2);
   assert.equal(updated.body.scoringPrompt, "自定义打分提示词");
-  assert.equal(updated.body.scoringPromptVersion, 2);
+  assert.equal(updated.body.scoringPromptVersion, 3);
   assert.equal(updated.body.isAdMax, 0.6);
   assert.equal(updated.body.fitMin, 3);
   assert.equal(updated.body.actionableMin, 2);
@@ -119,10 +121,10 @@ test("PUT 保存全部可调设置；每带一次提示词升一版，留出集�
   const changed = await putSettings(server, { screeningPrompt: "另一版初筛提示词" });
   assert.equal(changed.body.screeningPromptVersion, 4);
   assert.equal(changed.body.screeningPrompt, "另一版初筛提示词");
-  assert.equal(changed.body.scoringPromptVersion, 2);
+  assert.equal(changed.body.scoringPromptVersion, 3);
   const thresholdOnly = await putSettings(server, { fitMin: 2 });
   assert.equal(thresholdOnly.body.screeningPromptVersion, 4);
-  assert.equal(thresholdOnly.body.scoringPromptVersion, 2);
+  assert.equal(thresholdOnly.body.scoringPromptVersion, 3);
 
   // 计数只能由评测脚本递增；公开 PUT 不能把已用次数改小或清零。
   const counted = await putSettings(server, { holdoutEvaluationCount: 4 });
@@ -155,7 +157,7 @@ test("库里的坏值经接口读回默认，坏 patch 返回 400", async (t) =>
   assert.equal(settings.screeningPrompt, DEFAULT_MODEL_SETTINGS.screeningPrompt);
   assert.equal(settings.screeningPromptVersion, 1);
   assert.equal(settings.scoringPrompt, DEFAULT_MODEL_SETTINGS.scoringPrompt);
-  assert.equal(settings.scoringPromptVersion, 1);
+  assert.equal(settings.scoringPromptVersion, 2);
   assert.equal(settings.isAdMax, 0.5);
   assert.equal(settings.fitMin, 2);
   assert.equal(settings.actionableMin, 1);
