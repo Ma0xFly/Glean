@@ -51,7 +51,8 @@ export interface EvaluationResult {
 }
 
 const DEVELOPMENT_MIN = 50;
-const HOLDOUT_MIN = 100;
+// 留出集门槛从 100 降到 70（用户 2026-12-14 决定：标注到 73 条就开评，不凑满 100）。
+const HOLDOUT_MIN = 70;
 const HOLDOUT_EVALUATION_LIMIT = 3;
 const TOP_N = 20;
 const REQUIRED_DELTA = 6;
@@ -499,7 +500,7 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
   try {
     const development = readLabelSamples(db, "development");
     const holdout = readLabelSamples(db, "holdout");
-    // ticket 原文是无条件前置门槛：两种模式都要求开发集 ≥50 且留出集 ≥100。
+    // 两种模式都要求开发集 ≥50 且留出集 ≥HOLDOUT_MIN（门槛值见文件顶部常量）。
     const enough = development.length >= DEVELOPMENT_MIN && holdout.length >= HOLDOUT_MIN;
     if (!enough) {
       const developmentMissing = Math.max(0, DEVELOPMENT_MIN - development.length);
@@ -507,7 +508,7 @@ export async function runEvaluation(options: EvaluationOptions): Promise<Evaluat
       return {
         exitCode: 2,
         lines: [
-          `拒绝运行：标注样本不足。开发集 ${development.length}/50，还差 ${developmentMissing} 条；留出集 ${holdout.length}/100，还差 ${holdoutMissing} 条。`,
+          `拒绝运行：标注样本不足。开发集 ${development.length}/${DEVELOPMENT_MIN}，还差 ${developmentMissing} 条；留出集 ${holdout.length}/${HOLDOUT_MIN}，还差 ${holdoutMissing} 条。`,
         ],
       };
     }

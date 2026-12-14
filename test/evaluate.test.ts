@@ -296,7 +296,7 @@ function passingHoldout(): SeedItem[] {
 /* 1. 空库                                                                   */
 /* ------------------------------------------------------------------------- */
 
-test("空库拒绝运行，写清开发集差 50、留出集差 100", async (t) => {
+test("空库拒绝运行，写清开发集差 50、留出集差 70", async (t) => {
   const { dbPath, cleanup } = emptyDatabasePath();
   t.after(cleanup);
 
@@ -305,7 +305,7 @@ test("空库拒绝运行，写清开发集差 50、留出集差 100", async (t) 
   assert.equal(result.exitCode, 2);
   const text = result.lines.join("\n");
   assert.match(text, /开发集 0\/50，还差 50 条/);
-  assert.match(text, /留出集 0\/100，还差 100 条/);
+  assert.match(text, /留出集 0\/70，还差 70 条/);
 });
 
 /* ------------------------------------------------------------------------- */
@@ -324,17 +324,17 @@ test("开发集 49 条时拒绝，并报告还差 1 条", async (t) => {
   assert.equal(result.exitCode, 2);
   const text = result.lines.join("\n");
   assert.match(text, /开发集 49\/50，还差 1 条/);
-  assert.match(text, /留出集 100\/100，还差 0 条/);
+  assert.match(text, /留出集 100\/70，还差 0 条/);
 });
 
 /* ------------------------------------------------------------------------- */
-/* 3. 留出集不足 100                                                         */
+/* 3. 留出集不足 70                                                          */
 /* ------------------------------------------------------------------------- */
 
-test("留出集 99 条时拒绝，并报告还差 1 条", async (t) => {
+test("留出集 69 条时拒绝，并报告还差 1 条", async (t) => {
   const seeded = seedDatabase([
     ...makeItems(50, "development", "DEV", () => "up", () => "2026-12-01T00:00:00Z"),
-    ...makeItems(99, "holdout", "HOLD", () => "down", () => "2026-12-01T00:00:00Z"),
+    ...makeItems(69, "holdout", "HOLD", () => "down", () => "2026-12-01T00:00:00Z"),
   ]);
   t.after(seeded.cleanup);
 
@@ -342,7 +342,7 @@ test("留出集 99 条时拒绝，并报告还差 1 条", async (t) => {
 
   assert.equal(result.exitCode, 2);
   const text = result.lines.join("\n");
-  assert.match(text, /留出集 99\/100，还差 1 条/);
+  assert.match(text, /留出集 69\/70，还差 1 条/);
   assert.match(text, /开发集 50\/50，还差 0 条/);
 });
 
@@ -631,7 +631,7 @@ test("开发集 59、留出集 40 时 development 也拒绝，不调用模型也
   const text = result.lines.join("\n");
   assert.match(text, /拒绝运行：标注样本不足/);
   assert.match(text, /开发集 59\/50，还差 0 条/);
-  assert.match(text, /留出集 40\/100，还差 60 条/);
+  assert.match(text, /留出集 40\/70，还差 30 条/);
   assert.equal(gateway.screeningRequests.length, 0);
   assert.equal(gateway.chatRequests.length, 0);
   assert.equal(readHoldoutCount(seeded.dbPath), 0);
