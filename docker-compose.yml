@@ -3,12 +3,12 @@ services:
     build: .
     image: glean:local
     restart: unless-stopped
-    ports:
-      # 只暴露到本机回环地址；容器内监听 0.0.0.0 才能接收映射进来的连接。
-      - "127.0.0.1:${PORT:-8791}:8791"
+    # 模型网关 magpie 只监听宿主机 127.0.0.1:3425，桥接网络里的容器连不上它；
+    # 用 host 网络让容器和宿主机共享回环地址。服务本身仍只监听 127.0.0.1，不对外暴露。
+    network_mode: host
     environment:
       NODE_ENV: production
-      HOST: 0.0.0.0
+      HOST: 127.0.0.1
       DATABASE_PATH: /data/glean.db
       INGEST_TOKEN: ${INGEST_TOKEN:-}
       # 模型 runner 的配置：.env 里没填时 runner 不启动，条目只进等待队列。
