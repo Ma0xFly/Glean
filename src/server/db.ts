@@ -251,6 +251,13 @@ const MIGRATIONS: readonly string[] = [
     UNIQUE (item_id, content_hash, prompt_version, model)
   ) STRICT;
   `,
+  // 第 5 段：标签和关键词可以停用。「不关注了」不能用删除表达：item_tags 的外键是级联删除，
+  // 删标签会抹掉历史条目上的归属；停用只影响采集侧配置，历史数据和标签本身都保留。
+  // 现有数据默认启用，避免升级后采集突然停下。
+  `
+  ALTER TABLE tags ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1));
+  ALTER TABLE keywords ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1));
+  `,
 ];
 
 export function openDatabase(filename: string): DatabaseSync {
