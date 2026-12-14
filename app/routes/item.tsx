@@ -190,7 +190,7 @@ function FeedbackPanel({ item }: { item: FeedItemDetail }) {
           ? feedback.reason
             ? `原因：${feedback.reason}`
             : "没有写原因。"
-          : "点 👍 进入「值得读」，点 👎 归入落选列表；原因可以不填。"}
+          : "点 👍 进入「精选」，点 👎 归入落选列表；原因可以不填。"}
       </p>
       {/* preventScrollReset：提交后重定向回本页，但页面要停在原位置，不要被 ScrollRestoration 拉回顶部。 */}
       <Form method="post" preventScrollReset className="mt-3 flex flex-wrap items-center gap-2">
@@ -235,7 +235,7 @@ export default function Item() {
 
   return (
     <div className="pb-8">
-      <PhoneBar back={{ to: "/", label: "新料" }} title={item.title} />
+      <PhoneBar back={{ to: "/", label: "情报" }} title={item.title} />
 
       <ReadingLayout
         aside={
@@ -295,7 +295,7 @@ export default function Item() {
           className="hidden items-center gap-1.5 text-[13px] text-ink-3 transition-colors hover:text-ink lg:inline-flex"
         >
           <IconChevronLeft size={16} />
-          返回新料
+          返回情报
         </Link>
 
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px] text-ink-4 lg:mt-4">
@@ -355,10 +355,10 @@ export function ErrorBoundary() {
           {notFound ? "找不到这条条目" : "页面没能打开"}
         </h1>
         <p className="mt-2 text-[13.5px] leading-relaxed text-ink-3">
-          {notFound ? "它可能已被删除，或者链接里的编号不对。" : "稍后再试，或者回到首页看看新料。"}
+          {notFound ? "它可能已被删除，或者链接里的编号不对。" : "稍后再试，或者回到首页看看情报。"}
         </p>
         <Link to="/" className={`${buttonClass("primary")} mt-6`}>
-          返回新料
+          返回情报
         </Link>
       </div>
     </div>

@@ -296,7 +296,7 @@ test("停用或删除规则后被屏蔽条目恢复原位，其它落选原因�
   const deleted = await adminRules<{ ok: boolean; affected: number }>(server, "DELETE", `/block/${created.rule.id}`);
   assert.equal(deleted.body.affected, 2);
 
-  // 点过 👎 的回到落选（disliked），没反馈的回到新料。
+  // 点过 👎 的回到落选（disliked），没反馈的回到情报。
   assert.equal((await itemDetail(server, downId)).rejectionReason, "disliked");
   assert.equal((await itemDetail(server, plainId)).rejectionReason, null);
   assert.deepEqual(await feedTitles(server), ["焦点话题 C"]);
@@ -412,7 +412,7 @@ test("启动时发现规则指纹和上次不一致，会重新判定全库", as
   assert.equal((await getRules(server)).block[0]!.hitCount, 1);
   assert.equal((await itemDetail(server, itemId)).rejectionReason, "blocked");
 
-  // 再删掉规则并重启，条目回到新料。
+  // 再删掉规则并重启，条目回到情报。
   withDb(server.dbPath, (db) => {
     db.prepare("DELETE FROM block_rules").run();
   });

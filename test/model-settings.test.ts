@@ -60,6 +60,7 @@ test("模型设置接口返回默认值、版本和提示词", async (t) => {
   assert.equal(settings.scoreWeight, 0.7);
   assert.equal(settings.freshnessWeight, 0.3);
   assert.equal(settings.freshnessHalfLifeDays, 14);
+  assert.equal(settings.pickMinScore, 75);
   assert.equal(settings.holdoutEvaluationCount, 0);
   assert.match(DEFAULT_MODEL_SCREENING_PROMPT, /不判断质量、真假、热度或口味/);
   assert.match(DEFAULT_MODEL_SCREENING_PROMPT, /广告必须有正面依据/);
@@ -76,6 +77,7 @@ test("模型设置接口返回默认值、版本和提示词", async (t) => {
     "model_scoring_prompt_version",
     "model_screening_prompt",
     "model_screening_prompt_version",
+    "pick_min_score",
     "score_weight",
     "threshold_actionable_min",
     "threshold_fit_min",
@@ -98,6 +100,7 @@ test("PUT 保存全部可调设置；每带一次提示词升一版，留出集�
     scoreWeight: 0.8,
     freshnessWeight: 0.2,
     freshnessHalfLifeDays: 7,
+    pickMinScore: 80,
   });
   assert.equal(updated.status, 200);
   assert.equal(updated.body.screeningPrompt, "自定义初筛提示词");
@@ -110,8 +113,9 @@ test("PUT 保存全部可调设置；每带一次提示词升一版，留出集�
   assert.equal(updated.body.scoreWeight, 0.8);
   assert.equal(updated.body.freshnessWeight, 0.2);
   assert.equal(updated.body.freshnessHalfLifeDays, 7);
+  assert.equal(updated.body.pickMinScore, 80);
   assert.equal(updated.body.holdoutEvaluationCount, 0);
-  assert.equal(Object.keys(updated.body).length, 11);
+  assert.equal(Object.keys(updated.body).length, 12);
   assert.deepEqual(await getSettings(server), updated.body);
 
   // 同样内容也升版本：一次保存算一版；只改阈值不带提示词不升。
@@ -125,6 +129,14 @@ test("PUT 保存全部可调设置；每带一次提示词升一版，留出集�
   const thresholdOnly = await putSettings(server, { fitMin: 2 });
   assert.equal(thresholdOnly.body.screeningPromptVersion, 4);
   assert.equal(thresholdOnly.body.scoringPromptVersion, 3);
+  assert.equal(thresholdOnly.body.pickMinScore, 80);
+
+  const minPick = await putSettings(server, { pickMinScore: 0 });
+  assert.equal(minPick.status, 200);
+  assert.equal(minPick.body.pickMinScore, 0);
+  const maxPick = await putSettings(server, { pickMinScore: 100 });
+  assert.equal(maxPick.status, 200);
+  assert.equal(maxPick.body.pickMinScore, 100);
 
   // 计数只能由评测脚本递增；公开 PUT 不能把已用次数改小或清零。
   const counted = await putSettings(server, { holdoutEvaluationCount: 4 });
@@ -150,6 +162,7 @@ test("库里的坏值经接口读回默认，坏 patch 返回 400", async (t) =>
     write.run("score_weight", "-1");
     write.run("freshness_weight", "0.3");
     write.run("freshness_half_life_days", "0");
+    write.run("pick_min_score", "101");
     write.run("holdout_evaluation_count", "-3");
   });
 
@@ -164,15 +177,19 @@ test("库里的坏值经接口读回默认，坏 patch 返回 400", async (t) =>
   assert.equal(settings.scoreWeight, 0.7);
   assert.equal(settings.freshnessWeight, 0.3);
   assert.equal(settings.freshnessHalfLifeDays, 14);
+  assert.equal(settings.pickMinScore, 75);
   assert.equal(settings.holdoutEvaluationCount, 0);
 
   // 空串不是合法数字，不能因为 Number("") === 0 就当成有效值。
   withDb(server, (db) => {
-    db.prepare("UPDATE settings SET value = '' WHERE key IN ('threshold_is_ad_max', 'threshold_fit_min')").run();
+    db.prepare(
+      "UPDATE settings SET value = '' WHERE key IN ('threshold_is_ad_max', 'threshold_fit_min', 'pick_min_score')",
+    ).run();
   });
   const empty = await getSettings(server);
   assert.equal(empty.isAdMax, 0.5);
   assert.equal(empty.fitMin, 2);
+  assert.equal(empty.pickMinScore, 75);
 
   const badCases: [Record<string, unknown>, RegExp][] = [
     [{ isAdMax: 2 }, /广告概率阈值/],
@@ -180,6 +197,9 @@ test("库里的坏值经接口读回默认，坏 patch 返回 400", async (t) =>
     [{ screeningPrompt: "" }, /初筛提示词不能为空/],
     [{ fitMin: 1.5 }, /贴合兴趣达标线/],
     [{ actionableMin: 4 }, /可照做达标线/],
+    [{ pickMinScore: 1.5 }, /精选门槛必须是整数/],
+    [{ pickMinScore: -1 }, /精选门槛不能小于 0/],
+    [{ pickMinScore: 101 }, /精选门槛不能大于 100/],
     [{ freshnessHalfLifeDays: 0 }, /新鲜度半衰期/],
     [{ scoreWeight: 0.8 }, /打分权重与新鲜度权重之和必须为 1/],
     [{ unknownKey: 1 }, /Unrecognized key/i],

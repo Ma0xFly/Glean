@@ -34,6 +34,7 @@ export async function action({ request }: ActionFunctionArgs) {
       scoreWeight: numeric(form, "scoreWeight"),
       freshnessWeight: numeric(form, "freshnessWeight"),
       freshnessHalfLifeDays: numeric(form, "freshnessHalfLifeDays"),
+      pickMinScore: numeric(form, "pickMinScore"),
     });
     return redirect("/admin/model");
   } catch (error) {
@@ -49,7 +50,7 @@ export default function AdminModel() {
   return (
     <AdminPage
       title="模型判断"
-      subtitle="达标线和排序权重立即作用于已有判断；提示词每次保存都升一版，保存后下一轮判断使用新版本。"
+      subtitle="达标线、精选门槛和排序权重立即作用于已有判断；提示词每次保存都升一版，保存后下一轮判断使用新版本。"
     >
       {actionData?.error ? (
         <p role="alert" className="mb-4 rounded-control bg-hot-soft px-3 py-2 text-[13px] text-hot">
@@ -80,6 +81,25 @@ export default function AdminModel() {
           </div>
           <p className="mt-3 text-[12px] leading-relaxed text-ink-4">
             达标 = 初筛通过（广告概率低于上限且选出了主题）且打分两项都过线。修改后立即重算已有条目，不重新调用模型。
+          </p>
+        </Card>
+
+        <Card title="精选">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="精选门槛（排序分百分制）" hint="0–100 整数，默认 75">
+              <Input
+                type="number"
+                name="pickMinScore"
+                min={0}
+                max={100}
+                step={1}
+                defaultValue={settings.pickMinScore}
+                required
+              />
+            </Field>
+          </div>
+          <p className="mt-3 text-[12px] leading-relaxed text-ink-4">
+            排序分百分制整数达到门槛或点过 👍 的条目进入精选；模型已判落选且没有 👍 的条目不会进入。修改后立即生效，不重新调用模型。
           </p>
         </Card>
 

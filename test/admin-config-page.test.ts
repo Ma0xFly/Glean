@@ -211,4 +211,34 @@ test("后台配置页三层折叠可读，标签和关键词停用只影响采�
   // 公众号和采集设置独立放在主题列表后面。
   assert.ok(disabledMarkup.indexOf("监控的公众号") > disabledMarkup.indexOf("添加主题"));
   assert.ok(disabledMarkup.indexOf("采集设置") > disabledMarkup.indexOf("监控的公众号"));
+
+  // 配置页和模型判断页都能改精选门槛，保存后经同一模型设置接口读回新值。
+  assert.ok(disabledMarkup.includes("模型设置"));
+  assert.ok(disabledMarkup.includes('name="pickMinScore"'));
+  const modelMarkup = renderedMarkup(await (await fetch(`${server.baseUrl}/admin/model`)).text());
+  assert.ok(modelMarkup.includes('name="pickMinScore"'));
+  const savedPick = await postConfigForm(server, { intent: "model.pickMinScore", pickMinScore: "80" });
+  assert.ok([302, 303].includes(savedPick.status), `保存精选门槛应重定向，实际 ${savedPick.status}`);
+  const savedSettings = await adminJson<Record<string, unknown>>(server, "GET", "/model-settings");
+  assert.equal(savedSettings.pickMinScore, 80);
+
+  const modelForm = await fetch(`${server.baseUrl}/admin/model`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      screeningPrompt: String(savedSettings.screeningPrompt),
+      scoringPrompt: String(savedSettings.scoringPrompt),
+      isAdMax: String(savedSettings.isAdMax),
+      fitMin: String(savedSettings.fitMin),
+      actionableMin: String(savedSettings.actionableMin),
+      scoreWeight: String(savedSettings.scoreWeight),
+      freshnessWeight: String(savedSettings.freshnessWeight),
+      freshnessHalfLifeDays: String(savedSettings.freshnessHalfLifeDays),
+      pickMinScore: "85",
+    }),
+    redirect: "manual",
+  });
+  assert.ok([302, 303].includes(modelForm.status), `模型判断页保存应重定向，实际 ${modelForm.status}`);
+  const afterModelForm = await adminJson<{ pickMinScore: number }>(server, "GET", "/model-settings");
+  assert.equal(afterModelForm.pickMinScore, 85);
 });

@@ -188,7 +188,7 @@ export function DayList<Item extends FeedItem>({
 }
 
 /**
- * 值得读按排序分排会跨日期，不能套日期分组；这里复用同一张卡片和时间轴槽位，
+ * 精选按排序分排会跨日期，不能套日期分组；这里复用同一张卡片和时间轴槽位，
  * 只是不插日期标头，顺序完全由服务端的排序决定。
  */
 export function FeedList<Item extends FeedItem>({
@@ -211,7 +211,7 @@ export function FeedList<Item extends FeedItem>({
   );
 }
 
-/** 新料和值得读共用筛选条；basePath 让链接留在当前页面而不是跳回首页。 */
+/** 情报和精选共用筛选条；basePath 让链接留在当前页面而不是跳回首页。 */
 export function feedHref(topicId: number | null, tagId: number | null, basePath = "/"): string {
   const params = new URLSearchParams();
   if (topicId !== null) params.set("topicId", String(topicId));

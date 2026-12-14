@@ -42,7 +42,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 /**
- * 新料页的反馈提交。表单默认提交到当前地址（含筛选参数），所以这里按请求地址重定向，
+ * 情报页的反馈提交。表单默认提交到当前地址（含筛选参数），所以这里按请求地址重定向，
  * 提交后仍停在原来的主题/标签筛选上；写入规则统一交给 saveFeedbackSubmission，三个页面只写一份。
  */
 export async function action({ request }: ActionFunctionArgs) {
@@ -76,7 +76,7 @@ export default function Home() {
             <Wordmark />
           </Link>
         }
-        title="新料"
+        title="情报"
         actions={<FilterBarButton active={filtered} expanded={sheetOpen} onClick={() => setSheetOpen(true)} />}
       />
       <FeedFilterSheet
@@ -89,7 +89,7 @@ export default function Home() {
 
       <header className="hidden items-end justify-between gap-4 pb-3 pt-1 lg:flex">
         <div>
-          <h1 className="text-[24px] font-semibold leading-[1.3] tracking-tight text-ink">新料</h1>
+          <h1 className="text-[24px] font-semibold leading-[1.3] tracking-tight text-ink">情报</h1>
           <p className="mt-1 text-[13px] text-ink-3">按发布时间从新到旧，时间为北京时间。</p>
         </div>
         <span className="chip num shrink-0">{items.length} 条</span>
@@ -109,7 +109,7 @@ export default function Home() {
       {items.length === 0 ? (
         <div className="mt-1 lg:card">
           <EmptyState
-            title={filtered ? "当前筛选下还没有新料" : "还没有新料"}
+            title={filtered ? "当前筛选下还没有情报" : "还没有情报"}
             action={
               filtered ? (
                 <Link to="/" className={buttonClass("secondary")}>

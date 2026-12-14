@@ -96,7 +96,7 @@ function item(overrides: Record<string, unknown> = {}): Record<string, unknown> 
   return { title: "标题", url: `https://example.com/${randomUUID()}`, ...overrides };
 }
 
-test("/api/feed 返回全部新料，按发布时间从新到旧，未知时间排最后", async (t) => {
+test("/api/feed 返回全部情报，按发布时间从新到旧，未知时间排最后", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 

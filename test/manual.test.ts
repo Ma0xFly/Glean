@@ -35,7 +35,7 @@ async function feed(server: TestServer): Promise<FeedItemPayload[]> {
   return ((await response.json()) as FeedPayload).items;
 }
 
-test("手动添加：201，以手动添加入库并出现在新料里，没有互动数据", async (t) => {
+test("手动添加：201，以手动添加入库并出现在情报里，没有互动数据", async (t) => {
   const server = await startTestServer();
   t.after(() => server.close());
 
@@ -122,7 +122,7 @@ test("手动添加也遵守屏蔽规则", async (t) => {
   const response = await postManual(server, { url: "https://example.com/blocked", title: "请屏蔽我" });
   assert.equal(response.status, 201, JSON.stringify(response.body));
 
-  // 条目照常入库，但不应出现在新料里。
+  // 条目照常入库，但不应出现在情报里。
   assert.equal((await feed(server)).length, 0);
   const detail = await fetch(`${server.baseUrl}/api/items/${response.body.id}`);
   assert.equal(detail.status, 200);

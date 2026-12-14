@@ -7,7 +7,7 @@ import { ThemeSwitch } from "./ThemeSwitch";
 
 // 外壳照 LumenBrief（提交 e0a573d）的 root.tsx 和 components/shell/ 做：
 // 桌面是左侧栏加宽主栏，手机是顶栏加底部标签栏，导航时顶部一条进度线。
-// 与参考不同的是侧栏里直接列出 Glean 的主题，点主题即筛选新料。
+// 与参考不同的是侧栏里直接列出 Glean 的主题，点主题即筛选情报。
 
 interface NavEntry {
   to: string;
@@ -19,8 +19,8 @@ interface NavEntry {
 }
 
 const NAV: Record<"feed" | "worth" | "rejected" | "submit" | "admin", NavEntry> = {
-  feed: { to: "/", label: "新料", icon: IconList, end: true },
-  worth: { to: "/worth", label: "值得读", icon: IconStar },
+  feed: { to: "/", label: "情报", icon: IconList, end: true },
+  worth: { to: "/worth", label: "精选", icon: IconStar },
   rejected: { to: "/rejected", label: "落选", icon: IconArchive },
   submit: { to: "/submit", label: "手动添加", tabLabel: "添加", icon: IconPlus },
   admin: { to: "/admin/config", label: "后台", icon: IconMonitor },

@@ -415,7 +415,7 @@ test("反馈决定位置：👍 救回后上下限和无关规则重判都不再
   await deleteRule(server, "block", unrelated.id);
   assert.equal((await itemDetail(server, rescuedId)).rejectionReason, null);
 
-  // 屏蔽仍然优先：命中后落选，原因 blocked；删掉规则后按反馈回到值得读。
+  // 屏蔽仍然优先：命中后落选，原因 blocked；删掉规则后按反馈回到精选。
   const hit = await createRule(server, { kind: "block", matchType: "keyword", pattern: "被误伤" });
   assert.equal((await itemDetail(server, rescuedId)).rejectionReason, "blocked");
   assert.deepEqual(
@@ -438,7 +438,7 @@ test("反馈决定位置：👍 救回后上下限和无关规则重判都不再
   assert.equal((await itemDetail(server, dislikedId)).rejectionReason, null);
   assert.deepEqual(await likedTitles(server), ["点过踩的条目", "被误伤的条目"]);
 
-  // 删除上下限后仍留在值得读（反馈都是 👍）。
+  // 删除上下限后仍留在精选（反馈都是 👍）。
   await deleteLimit(server, limit.id);
   assert.equal((await itemDetail(server, rescuedId)).rejectionReason, null);
   assert.equal((await itemDetail(server, dislikedId)).rejectionReason, null);
@@ -527,7 +527,7 @@ test("下限为空不做数字筛选、上限也不生效；多标签里有一�
   await saveLimit(server, bothBounds, "bilibili", 100, 1000);
 
   const pushed = await push(server, "bilibili", [
-    // 收藏 500 高于上限 100，但下限为空时这个标签整个不筛选，新料里能看到。
+    // 收藏 500 高于上限 100，但下限为空时这个标签整个不筛选，情报里能看到。
     item({
       title: "下限为空",
       publishedAt: "2026-05-01T00:00:00Z",
