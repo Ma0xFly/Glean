@@ -76,6 +76,7 @@ interface FeedItemPayload {
   publishedAt: string | null;
   summary: string | null;
   engagement: Record<string, unknown> | null;
+  bookmarked: boolean;
   tags: FeedTagPayload[];
 }
 
@@ -94,6 +95,11 @@ interface FeedbackPayload {
     updatedAt: string;
     split: Split;
   };
+}
+
+interface BookmarkPayload {
+  itemId: number;
+  bookmarked: boolean;
 }
 
 interface LikedPayload {
@@ -144,6 +150,11 @@ async function feedback(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+async function bookmark(server: TestServer, itemId: number): Promise<JsonResult<BookmarkPayload>> {
+  // 票面约定 body 可为空，这里就不带 Content-Type 和 body。
+  return requestJson<BookmarkPayload>(`${server.baseUrl}/api/items/${itemId}/bookmark`, { method: "POST" });
 }
 
 async function createBlockRule(server: TestServer, pattern: string): Promise<number> {
@@ -534,4 +545,81 @@ test("留出集满 100 条后，新的反馈都归开发集", async (t) => {
   const extraFeedback = await feedback(server, extraId, { verdict: "up" });
   assert.equal(extraFeedback.status, 200);
   assert.equal(extraFeedback.body.feedback.split, "development");
+});
+
+test("收藏接口切换 bookmarked，列表和详情同步，不存在的条目 404", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const pushed = await push(server, "bilibili", [
+    item({ title: "收藏条目", url: "https://example.com/bookmark" }),
+    item({ title: "未收藏条目", url: "https://example.com/no-bookmark" }),
+  ]);
+  assert.equal(pushed.status, 200);
+  const saved = await itemByTitle(server, "收藏条目");
+  const untouched = await itemByTitle(server, "未收藏条目");
+  assert.equal(saved.bookmarked, false);
+  assert.equal(untouched.bookmarked, false);
+  assert.equal((await itemDetail(server, saved.id)).bookmarked, false);
+
+  const on = await bookmark(server, saved.id);
+  assert.equal(on.status, 200);
+  assert.deepEqual(on.body, { itemId: saved.id, bookmarked: true });
+
+  const feed = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`);
+  assert.equal(feed.body.items.find((entry) => entry.id === saved.id)?.bookmarked, true);
+  assert.equal(feed.body.items.find((entry) => entry.id === untouched.id)?.bookmarked, false);
+  assert.equal((await itemDetail(server, saved.id)).bookmarked, true);
+
+  const off = await bookmark(server, saved.id);
+  assert.equal(off.status, 200);
+  assert.deepEqual(off.body, { itemId: saved.id, bookmarked: false });
+  assert.equal((await itemDetail(server, saved.id)).bookmarked, false);
+  assert.equal(
+    (await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`)).body.items.find((entry) => entry.id === saved.id)?.bookmarked,
+    false,
+  );
+
+  const missing = await requestJson<{ error: string }>(`${server.baseUrl}/api/items/999999/bookmark`, { method: "POST" });
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.error, "not_found");
+  const malformed = await requestJson<{ error: string }>(`${server.baseUrl}/api/items/not-a-number/bookmark`, {
+    method: "POST",
+  });
+  assert.equal(malformed.status, 404);
+});
+
+test("收藏不影响入选；条目被 👎 淘汰后收藏仍在，精选和落选列表都返回 bookmarked", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const pushed = await push(server, "x", [
+    item({ title: "收藏后淘汰", url: "https://example.com/bookmark-down", publishedAt: "2026-06-01T00:00:00Z" }),
+  ]);
+  assert.equal(pushed.status, 200);
+  const target = await itemByTitle(server, "收藏后淘汰");
+
+  assert.equal((await bookmark(server, target.id)).body.bookmarked, true);
+  // 收藏不改入选：条目仍在情报里。
+  assert.ok(
+    (await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`)).body.items.some((entry) => entry.id === target.id),
+  );
+
+  await feedback(server, target.id, { verdict: "down", reason: "不想看" });
+  const detail = await itemDetail(server, target.id);
+  assert.equal(detail.rejectionReason, "disliked");
+  assert.equal(detail.bookmarked, true);
+  assert.equal(detail.feedback?.verdict, "down");
+  assert.ok(
+    !(await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`)).body.items.some((entry) => entry.id === target.id),
+  );
+
+  const rejected = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?view=rejected`);
+  const rejectedItem = rejected.body.items.find((entry) => entry.id === target.id);
+  assert.equal(rejectedItem?.bookmarked, true);
+
+  await feedback(server, target.id, { verdict: "up" });
+  const liked = await requestJson<LikedPayload>(`${server.baseUrl}/api/feed?view=liked`);
+  const likedItem = liked.body.items.find((entry) => entry.id === target.id);
+  assert.equal(likedItem?.bookmarked, true);
 });

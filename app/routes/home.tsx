@@ -3,7 +3,7 @@ import { data, Link, redirect, useLoaderData, useRouteLoaderData } from "react-r
 import { useState } from "react";
 import { getDatabase } from "../../src/server/database.ts";
 import { normalizeSearchQuery, readFeed } from "../../src/server/feed.ts";
-import { saveFeedbackSubmission } from "../../src/server/feedback.ts";
+import { saveItemFormSubmission } from "../../src/server/item-actions.ts";
 import {
   ActiveFilterChips,
   DayList,
@@ -47,12 +47,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 /**
- * 情报页的反馈提交。表单默认提交到当前地址（含筛选参数），所以这里按请求地址重定向，
- * 提交后仍停在原来的主题/标签筛选上；写入规则统一交给 saveFeedbackSubmission，三个页面只写一份。
+ * 情报页的反馈和收藏提交。表单默认提交到当前地址（含筛选参数），所以这里按请求地址重定向，
+ * 提交后仍停在原来的主题/标签筛选上；写入规则统一交给 saveItemFormSubmission，四个页面只写一份。
  */
 export async function action({ request }: ActionFunctionArgs) {
   const form = await request.formData();
-  const submission = saveFeedbackSubmission(getDatabase(), Number(form.get("itemId")), form);
+  const submission = saveItemFormSubmission(getDatabase(), Number(form.get("itemId")), form);
   if (!submission.ok) {
     throw data({ error: submission.error, message: submission.message }, { status: submission.status });
   }

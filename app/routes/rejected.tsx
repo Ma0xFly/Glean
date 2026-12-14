@@ -11,7 +11,7 @@ import {
   type ItemSource,
   type RejectionReason,
 } from "../../src/server/feed.ts";
-import { saveFeedbackSubmission } from "../../src/server/feedback.ts";
+import { saveItemFormSubmission } from "../../src/server/item-actions.ts";
 import { DayList, FilterPill, SearchChip, SearchForm, TagFilterRow, feedEmptyTitle } from "../components/feed/Feed";
 import { FeedbackForm } from "../components/feed/FeedbackForm";
 import { PhoneBar, SearchBarButton } from "../components/shell/SiteShell";
@@ -51,7 +51,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 /** 提交后回到原来的筛选结果；index 参数是 React Router 附加的，不能越积越多。 */
 export async function action({ request }: ActionFunctionArgs) {
   const form = await request.formData();
-  const submission = saveFeedbackSubmission(getDatabase(), Number(form.get("itemId")), form);
+  const submission = saveItemFormSubmission(getDatabase(), Number(form.get("itemId")), form);
   if (!submission.ok) {
     throw data({ error: submission.error, message: submission.message }, { status: submission.status });
   }
@@ -226,7 +226,7 @@ export default function Rejected() {
           }}
           footer={(item) =>
             item.rejectionReason === "blocked" ? (
-              <p className="mt-2 text-right text-[12px] text-ink-4">被屏蔽的条目要先在后台停用对应的屏蔽规则。</p>
+              <p className="text-right text-[12px] text-ink-4">被屏蔽的条目要先在后台停用对应的屏蔽规则。</p>
             ) : (
               <FeedbackForm
                 itemId={item.id}

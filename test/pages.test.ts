@@ -710,3 +710,121 @@ test("/worth 与 /rejected 也回填并过滤，超长 q 被截断", async (t) =
   assert.equal(longInput.match(/value="([^"]*)"/)?.[1]?.length, 100, "超长 q 截断到 100");
   assert.ok(longMarkup.includes(`没有找到「${"a".repeat(100)}」`));
 });
+
+test("稍后读只列收藏条目并按采集日期分组，空状态、导航和收藏按钮状态正确", async (t) => {
+  const server = await startPagesServer(t);
+  const topic = await createTopic(server, "稍后读主题");
+  const tag = await createTag(server, topic, "稍后读标签");
+
+  const pushed = await fetch(`${server.baseUrl}/api/ingest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: "bilibili",
+      items: [
+        { title: "收藏新条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-09-02T00:00:00Z", tagIds: [tag] },
+        { title: "收藏旧条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-09-01T00:00:00Z", tagIds: [tag] },
+        { title: "未收藏条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-09-03T00:00:00Z", tagIds: [tag] },
+      ],
+    }),
+  });
+  assert.equal(pushed.status, 200);
+  const ingested = (await pushed.json()) as IngestResponse;
+  const [savedNew, savedOld, unsaved] = ingested.results.map((entry) => entry.id!);
+  assert.ok(savedNew && savedOld && unsaved);
+  setFirstSeenAt(server, [
+    { id: savedNew, firstSeenAt: "2026-12-14T02:00:00.000Z" }, // 北京 12-14 10:00
+    { id: savedOld, firstSeenAt: "2026-12-13T15:30:00.000Z" }, // 北京 12-13 23:30
+    { id: unsaved, firstSeenAt: "2026-12-14T03:00:00.000Z" },
+  ]);
+
+  // 空状态、标题和桌面/手机两处导航入口。
+  const empty = await fetch(`${server.baseUrl}/saved`);
+  assert.equal(empty.status, 200);
+  const emptyMarkup = renderedMarkup(await empty.text());
+  assert.ok(emptyMarkup.includes("还没有收藏"));
+  assert.ok(emptyMarkup.includes('href="/"'));
+  const backHome = emptyMarkup.match(/<a[^>]*href="\/"[^>]*>去看情报<\/a>/)?.[0];
+  assert.ok(backHome, "空状态提供回情报页的链接");
+  assert.ok(emptyMarkup.includes("<title>稍后读 · Glean</title>"));
+  const navLinks = [...emptyMarkup.matchAll(/<a[^>]*href="\/saved"[^>]*>[\s\S]*?<\/a>/g)].map((match) => match[0]);
+  assert.equal(navLinks.length, 2, "桌面侧栏和手机底部导航都有稍后读");
+  assert.ok(navLinks.every((link) => link.includes("稍后读")));
+  assert.ok(navLinks.some((link) => link.includes('aria-current="page"')), "当前页导航高亮");
+
+  // 一条走接口收藏，一条走页面表单收藏（模拟卡片上的就地提交）。
+  const apiBookmark = await fetch(`${server.baseUrl}/api/items/${savedNew}/bookmark`, { method: "POST" });
+  assert.equal(apiBookmark.status, 200);
+  // index 路由的表单地址由 React Router 附加 ?index，直接 POST 到 "/" 会落到 root。
+  const pageBookmark = await fetch(`${server.baseUrl}/?index`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ intent: "bookmark", itemId: String(savedOld) }),
+  });
+  assert.equal(pageBookmark.status, 200);
+  const savedOldDetail = (await (await fetch(`${server.baseUrl}/api/items/${savedOld}`)).json()) as {
+    item: { bookmarked: boolean };
+  };
+  assert.equal(savedOldDetail.item.bookmarked, true);
+
+  const homeMarkup = renderedMarkup(await (await fetch(`${server.baseUrl}/`)).text());
+  const unsavedCard = homeMarkup.split("<article").slice(1).find((card) => card.includes("未收藏条目"));
+  assert.ok(unsavedCard);
+  assert.ok(unsavedCard.includes('aria-label="收藏"') && unsavedCard.includes('aria-pressed="false"'));
+  const savedNewCard = homeMarkup.split("<article").slice(1).find((card) => card.includes("收藏新条目"));
+  assert.ok(savedNewCard);
+  assert.ok(savedNewCard.includes('aria-label="已收藏"') && savedNewCard.includes('aria-pressed="true"'));
+
+  const savedResponse = await fetch(`${server.baseUrl}/saved`);
+  assert.equal(savedResponse.status, 200);
+  const savedMarkup = renderedMarkup(await savedResponse.text());
+  assert.ok(savedMarkup.includes("收藏新条目") && savedMarkup.includes("收藏旧条目"));
+  assert.ok(!savedMarkup.includes("未收藏条目"), "未收藏条目不出现在稍后读");
+  const day14 = savedMarkup.match(/<section aria-label="12月14日"[\s\S]*?<\/section>/)?.[0];
+  const day13 = savedMarkup.match(/<section aria-label="12月13日"[\s\S]*?<\/section>/)?.[0];
+  assert.ok(day14?.includes("收藏新条目"));
+  assert.ok(day13?.includes("收藏旧条目"));
+  assert.ok(savedMarkup.indexOf('aria-label="12月14日"') < savedMarkup.indexOf('aria-label="12月13日"'));
+  assert.ok(day14?.includes("稍后读主题"), "卡片带主题徽章");
+  assert.ok(day14?.includes("反馈"), "卡片带反馈入口");
+  assert.ok(day14?.includes('aria-label="已收藏"') && day14?.includes('aria-pressed="true"'));
+
+  // 详情页同一收藏入口：状态来自 bookmarked，提交后切回未收藏。
+  const detailTrue = renderedMarkup(await (await fetch(`${server.baseUrl}/items/${savedNew}`)).text());
+  assert.ok(detailTrue.includes('aria-label="已收藏"') && detailTrue.includes('aria-pressed="true"'));
+  const detailToggle = await fetch(`${server.baseUrl}/items/${savedNew}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ intent: "bookmark" }),
+  });
+  assert.equal(detailToggle.status, 200);
+  const detailFalse = renderedMarkup(await (await fetch(`${server.baseUrl}/items/${savedNew}`)).text());
+  assert.ok(detailFalse.includes('aria-label="收藏"') && detailFalse.includes('aria-pressed="false"'));
+
+  // 卡片上的反馈入口提交到 /saved；👎 淘汰条目后收藏仍在稍后读。
+  const downOnSaved = await fetch(`${server.baseUrl}/saved`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ itemId: String(savedOld), verdict: "down", reason: "先存着" }),
+  });
+  assert.equal(downOnSaved.status, 200);
+  const savedAfterDown = renderedMarkup(await (await fetch(`${server.baseUrl}/saved`)).text());
+  assert.ok(savedAfterDown.includes("收藏旧条目"), "被 👎 淘汰后收藏仍在稍后读");
+  const downDetail = (await (await fetch(`${server.baseUrl}/api/items/${savedOld}`)).json()) as {
+    item: { bookmarked: boolean; rejectionReason: string | null; feedback: { verdict: string } | null };
+  };
+  assert.equal(downDetail.item.rejectionReason, "disliked");
+  assert.equal(downDetail.item.bookmarked, true);
+  assert.equal(downDetail.item.feedback?.verdict, "down");
+
+  // 在 /saved 上取消收藏后条目立刻离开列表。
+  const savedToggle = await fetch(`${server.baseUrl}/saved`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ intent: "bookmark", itemId: String(savedOld) }),
+  });
+  assert.equal(savedToggle.status, 200);
+  const savedEmptyAgain = renderedMarkup(await (await fetch(`${server.baseUrl}/saved`)).text());
+  assert.ok(!savedEmptyAgain.includes("收藏旧条目"));
+  assert.ok(savedEmptyAgain.includes("还没有收藏"));
+});

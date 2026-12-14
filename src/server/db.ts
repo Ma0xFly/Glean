@@ -258,6 +258,14 @@ const MIGRATIONS: readonly string[] = [
   ALTER TABLE tags ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1));
   ALTER TABLE keywords ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1));
   `,
+  // 第 6 段：收藏 / 稍后读。单独一张表，不混进 feedback：
+  // 反馈参与标注集划分和落选判定，收藏不参与任何筛选，条目被淘汰或被反馈都不影响收藏标记。
+  `
+  CREATE TABLE bookmarks (
+    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  ) STRICT;
+  `,
 ];
 
 export function openDatabase(filename: string): DatabaseSync {

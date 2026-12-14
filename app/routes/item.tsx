@@ -3,8 +3,10 @@ import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react
 import { data, Form, isRouteErrorResponse, Link, redirect, useLoaderData, useRouteError } from "react-router";
 import { getDatabase } from "../../src/server/database.ts";
 import { readItemDetail, type FeedItemDetail } from "../../src/server/feed.ts";
-import { FEEDBACK_REASON_MAX_LENGTH, saveFeedbackSubmission } from "../../src/server/feedback.ts";
+import { FEEDBACK_REASON_MAX_LENGTH } from "../../src/server/feedback.ts";
+import { saveItemFormSubmission } from "../../src/server/item-actions.ts";
 import { probabilityText } from "../../src/server/model-verdict.ts";
+import { BookmarkButton } from "../components/feed/BookmarkButton";
 import { PhoneBar } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
 import { ReadingLayout, RailSection } from "../components/ui/Page";
@@ -37,7 +39,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
   if (!Number.isInteger(id) || id <= 0) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
 
   const form = await request.formData();
-  const submission = saveFeedbackSubmission(getDatabase(), id, form);
+  const submission = saveItemFormSubmission(getDatabase(), id, form);
   if (!submission.ok) {
     throw data({ error: submission.error, message: submission.message }, { status: submission.status });
   }
@@ -177,13 +179,16 @@ function FeedbackPanel({ item }: { item: FeedItemDetail }) {
     <section className="mt-7 rounded-panel bg-surface-2 p-4 ring-1 ring-line">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-[13px] font-semibold text-ink-2">你的反馈</h2>
-        {feedback ? (
-          <span className={`text-[12.5px] font-medium ${feedback.verdict === "up" ? "text-ok" : "text-hot"}`}>
-            {feedback.verdict === "up" ? "👍 有用" : "👎 没用"}
-          </span>
-        ) : (
-          <span className="text-[12px] text-ink-4">还没有反馈</span>
-        )}
+        <div className="flex items-center gap-2">
+          {feedback ? (
+            <span className={`text-[12.5px] font-medium ${feedback.verdict === "up" ? "text-ok" : "text-hot"}`}>
+              {feedback.verdict === "up" ? "👍 有用" : "👎 没用"}
+            </span>
+          ) : (
+            <span className="text-[12px] text-ink-4">还没有反馈</span>
+          )}
+          <BookmarkButton itemId={item.id} bookmarked={item.bookmarked} />
+        </div>
       </div>
       <p className="mt-1 text-[12.5px] leading-relaxed text-ink-4">
         {feedback

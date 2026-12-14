@@ -5,6 +5,7 @@ export default [
   index("routes/home.tsx"),
   route("submit", "routes/submit.tsx"),
   route("worth", "routes/worth.tsx"),
+  route("saved", "routes/saved.tsx"),
   route("rejected", "routes/rejected.tsx"),
   route("items/:id", "routes/item.tsx"),
   layout("routes/admin/layout.tsx", [
