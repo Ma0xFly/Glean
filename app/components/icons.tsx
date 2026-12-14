@@ -80,6 +80,14 @@ export function IconStar(props: Props) {
   );
 }
 
+export function IconBookmark(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M6.5 4.5h11v15l-5.5-3.7-5.5 3.7z" />
+    </Svg>
+  );
+}
+
 export function IconArchive(props: Props) {
   return (
     <Svg {...props}>

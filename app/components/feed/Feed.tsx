@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Form, Link } from "react-router";
 import { SEARCH_QUERY_MAX_LENGTH, type FeedItem, type FeedTopic } from "../../../src/server/feed.ts";
 import { IconCheck, IconChevronRight, IconClose } from "../icons";
+import { BookmarkButton } from "./BookmarkButton";
 import {
   Engagement,
   ItemTags,
@@ -154,7 +155,11 @@ function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode;
         <Engagement data={item.engagement} className="ml-auto" />
       </div>
 
-      {footer ? <div className="relative z-10">{footer}</div> : null}
+      {/* 整卡详情链接用伪元素铺满卡片，交互区必须抬到其上，否则收藏和反馈按钮点不到。 */}
+      <div className="relative z-10 mt-2 flex items-start justify-end gap-2">
+        {footer ? <div className="min-w-0 flex-1">{footer}</div> : null}
+        <BookmarkButton itemId={item.id} bookmarked={item.bookmarked} />
+      </div>
     </article>
   );
 }
@@ -201,6 +206,14 @@ export function feedHref(topicId: number | null, tagId: number | null, basePath 
 export function feedEmptyTitle(q: string, filtered: boolean, noun: string): string {
   if (q !== "") return filtered ? `当前筛选下没有找到「${q}」` : `没有找到「${q}」`;
   return filtered ? `当前筛选下还没有${noun}` : `还没有${noun}`;
+}
+
+export function TopicBadge({ topicName }: { topicName: string | null }) {
+  return (
+    <span className="inline-flex h-[22px] max-w-[9em] shrink-0 items-center truncate rounded-full bg-bg-sunk px-2 text-[11.5px] text-ink-3 ring-1 ring-inset ring-line-soft">
+      {topicName ?? "未归主题"}
+    </span>
+  );
 }
 
 const PILL =

@@ -20,7 +20,7 @@ export function FeedbackForm({
   downLabel?: string;
 }) {
   return (
-    <details className="mt-2">
+    <details className="min-w-0">
       <summary className="ml-auto flex w-fit cursor-pointer list-none items-center rounded-full px-2 py-1 text-[12px] text-ink-4 transition-colors hover:bg-bg-sunk hover:text-ink-2 [&::-webkit-details-marker]:hidden">
         反馈
       </summary>

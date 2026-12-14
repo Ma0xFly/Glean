@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, useLocation, useNavigation } from "react-router";
 import type { FeedTopic } from "../../../src/server/feed.ts";
-import { IconArchive, IconChevronLeft, IconFilter, IconList, IconMonitor, IconPlus, IconSearch, IconStar } from "../icons";
+import {
+  IconArchive,
+  IconBookmark,
+  IconChevronLeft,
+  IconFilter,
+  IconList,
+  IconMonitor,
+  IconPlus,
+  IconSearch,
+  IconStar,
+} from "../icons";
 import { Wordmark } from "../Wordmark";
 import { ThemeSwitch } from "./ThemeSwitch";
 
@@ -18,9 +28,10 @@ interface NavEntry {
   end?: boolean;
 }
 
-const NAV: Record<"feed" | "worth" | "rejected" | "submit" | "admin", NavEntry> = {
+const NAV: Record<"feed" | "worth" | "saved" | "rejected" | "submit" | "admin", NavEntry> = {
   feed: { to: "/", label: "情报", icon: IconList, end: true },
   worth: { to: "/worth", label: "精选", icon: IconStar },
+  saved: { to: "/saved", label: "稍后读", icon: IconBookmark },
   rejected: { to: "/rejected", label: "落选", icon: IconArchive },
   submit: { to: "/submit", label: "手动添加", tabLabel: "添加", icon: IconPlus },
   admin: { to: "/admin/config", label: "后台", icon: IconMonitor },
@@ -127,6 +138,7 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
           <div className="px-2.5 pb-1 pt-2 text-[11px] text-ink-4">浏览</div>
           <SidebarLink entry={NAV.feed} />
           <SidebarLink entry={NAV.worth} />
+          <SidebarLink entry={NAV.saved} />
           <SidebarLink entry={NAV.rejected} />
         </div>
 
@@ -189,7 +201,7 @@ function TabBar() {
       aria-label="底部导航"
       className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-surface/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl lg:hidden"
     >
-      <div className="grid h-[54px] grid-cols-6">
+      <div className="grid h-[54px] grid-cols-7">
         {Object.values(NAV).map((tab) => {
           const Icon = tab.icon;
           return (

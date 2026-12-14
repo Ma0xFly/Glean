@@ -2,6 +2,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import type { DatabaseSync } from "node:sqlite";
 import { ingestTokenAuth } from "./auth.ts";
+import { registerBookmarkRoutes } from "./bookmarks.ts";
 import { registerConfigRoutes } from "./config.server.ts";
 import { registerFeedRoutes } from "./feed.ts";
 import { registerFeedbackRoutes } from "./feedback.ts";
@@ -45,6 +46,7 @@ export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
   // 信息流读取接口公开，页面和测试共用同一套查询。
   registerFeedRoutes(app, db);
   registerFeedbackRoutes(app, db);
+  registerBookmarkRoutes(app, db);
   // 模型设置也是后台接口的一部分：读取层每次查库，保存后无需重启。
   registerModelSettingsRoutes(app, db);
   // 规则管理接口和页面 action 共用 src/server/rules.ts 里的同一套校验与重判。

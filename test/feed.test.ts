@@ -79,6 +79,7 @@ interface FeedItemPayload {
   firstSeenAt: string;
   summary: string | null;
   engagement: Record<string, unknown> | null;
+  bookmarked: boolean;
   tags: FeedTagPayload[];
   topicId: number | null;
   topicName: string | null;
@@ -151,6 +152,7 @@ test("/api/feed 返回全部情报，同一采集日内按发布时间从新到�
   assert.ok(Number.isFinite(Date.parse(newest.firstSeenAt)), "列表接口返回 firstSeenAt");
   assert.equal(newest.summary, "最新简介");
   assert.equal(newest.score, null, "还没有打分的条目 score 为 null");
+  assert.equal(newest.bookmarked, false, "新条目默认未收藏");
   assert.deepEqual(newest.engagement, { views: 12000, likes: 340, favorites: 56, comments: 7 });
   assert.deepEqual(newest.tags, [
     { id: tagA1, name: "标签 A1", topicId: topicA, topicName: "主题 A", keywordId: null },

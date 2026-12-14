@@ -3,14 +3,15 @@ import { data, Link, redirect, useLoaderData, useRouteLoaderData } from "react-r
 import { useState } from "react";
 import { getDatabase } from "../../src/server/database.ts";
 import { normalizeSearchQuery, readWorthFeed } from "../../src/server/feed.ts";
+import { saveItemFormSubmission } from "../../src/server/item-actions.ts";
 import { readModelSettings } from "../../src/server/model-settings.ts";
-import { saveFeedbackSubmission } from "../../src/server/feedback.ts";
 import {
   ActiveFilterChips,
   DayList,
   FeedFilterSheet,
   FeedFilters,
   SearchForm,
+  TopicBadge,
   feedEmptyTitle,
   feedHref,
 } from "../components/feed/Feed";
@@ -53,7 +54,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 /** 反馈后回到本页；保留筛选参数，去掉 React Router 给 index 路由附加的 index。 */
 export async function action({ request }: ActionFunctionArgs) {
   const form = await request.formData();
-  const submission = saveFeedbackSubmission(getDatabase(), Number(form.get("itemId")), form);
+  const submission = saveItemFormSubmission(getDatabase(), Number(form.get("itemId")), form);
   if (!submission.ok) {
     throw data({ error: submission.error, message: submission.message }, { status: submission.status });
   }
@@ -62,18 +63,6 @@ export async function action({ request }: ActionFunctionArgs) {
   params.delete("index");
   const search = params.toString();
   return redirect(search ? `/worth?${search}` : "/worth");
-}
-
-/**
- * 归属主题单独一颗胶囊，分数统一交给共用卡片的 FeedCard 显示，避免两处口径不一致。
- * 没有初筛也没有标签时显示「未归主题」，不硬凑一个主题。
- */
-function TopicBadge({ topicName }: { topicName: string | null }) {
-  return (
-    <span className="inline-flex h-[22px] max-w-[9em] shrink-0 items-center truncate rounded-full bg-bg-sunk px-2 text-[11.5px] text-ink-3 ring-1 ring-inset ring-line-soft">
-      {topicName ?? "未归主题"}
-    </span>
-  );
 }
 
 export default function Worth() {

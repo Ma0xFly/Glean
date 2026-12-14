@@ -6,6 +6,7 @@ import { startTestServer } from "./helpers.ts";
 const EXPECTED_TABLES = [
   "block_hits",
   "block_rules",
+  "bookmarks",
   "collection_runs",
   "engagement_limits",
   "exception_rules",
@@ -41,6 +42,7 @@ test("空数据库启动后自动建出全部表，并开启 WAL", async (t) => 
   const journal = db.prepare("PRAGMA journal_mode").get() as { journal_mode: string };
   assert.equal(journal.journal_mode, "wal");
 
+  // 每次新增一段迁移 user_version 就加 1；这里锁住段数，防止迁移被漏掉或重复执行。
   const version = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  assert.ok(version.user_version >= 1);
+  assert.equal(version.user_version, 6);
 });

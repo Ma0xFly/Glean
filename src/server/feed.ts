@@ -61,6 +61,8 @@ export interface FeedItem {
   topicName: string | null;
   /** 排序分（0–1）；还没有打分（没有 judgment）时为 null，卡片据此隐藏分数。 */
   score: number | null;
+  /** 是否在稍后读里收藏；与反馈、落选规则无关。 */
+  bookmarked: boolean;
 }
 
 export interface FeedFeedback {
@@ -135,6 +137,7 @@ interface FeedRow {
   transcript: string | null;
   engagement: string | null;
   rejection_reason: string | null;
+  bookmarked: number;
 }
 
 interface FeedbackRow {
@@ -154,7 +157,8 @@ interface RejectedRow extends FeedRow {
 }
 
 const ITEM_COLUMNS = `i.id, i.source, i.collection_method, i.search_term, i.collection_conditions,
-  i.url, i.title, i.author, i.published_at, i.first_seen_at, i.summary, i.content, i.transcript, i.engagement, i.rejection_reason`;
+  i.url, i.title, i.author, i.published_at, i.first_seen_at, i.summary, i.content, i.transcript, i.engagement, i.rejection_reason,
+  EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id) AS bookmarked`;
 
 /** 情报和落选共用：北京采集日期倒序 → 组内发布时间倒序（未知最后）→ id 倒序。 */
 const LIST_ORDER_BY = `date(i.first_seen_at, '+8 hours') DESC,
@@ -163,6 +167,35 @@ const LIST_ORDER_BY = `date(i.first_seen_at, '+8 hours') DESC,
 /** 归属主题是否命中筛选；没有归属时不命中任何具体主题。 */
 function matchesTopic(topic: { id: number } | null | undefined, topicId: number | null): boolean {
   return topicId === null || topic?.id === topicId;
+}
+
+interface FeedRowContext {
+  tags: Map<number, FeedTag[]>;
+  verdicts: Map<number, ModelVerdict>;
+  recommendations: Map<number, string>;
+  topics: Map<number, TopicRef | null>;
+}
+
+/** 四个列表读取共用：一次查齐标签、模型判断、推荐理由和归属主题。 */
+function readFeedRowContext(db: DatabaseSync, rows: readonly FeedRow[]): FeedRowContext {
+  const itemIds = rows.map((row) => row.id);
+  const tags = readTagsForItems(db, itemIds);
+  const verdicts = readModelVerdicts(db, itemIds);
+  const recommendations = readRecommendations(db, itemIds);
+  const topics = readEffectiveTopics(db, rows, verdicts, tags);
+  return { tags, verdicts, recommendations, topics };
+}
+
+function feedItemFromContext(row: FeedRow, context: FeedRowContext): FeedItem {
+  const verdict = context.verdicts.get(row.id);
+  return toFeedItem(
+    row,
+    context.tags.get(row.id) ?? [],
+    context.topics.get(row.id) ?? null,
+    verdict?.score ?? null,
+    context.recommendations.get(row.id) ?? null,
+    isRecommendable(row, verdict),
+  );
 }
 
 /**
@@ -188,32 +221,11 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
     )
     .all(...params) as unknown as FeedRow[];
 
-  const tags = readTagsForItems(
-    db,
-    rows.map((row) => row.id),
-  );
-  const verdicts = readModelVerdicts(
-    db,
-    rows.map((row) => row.id),
-  );
-  const recommendations = readRecommendations(
-    db,
-    rows.map((row) => row.id),
-  );
-  const topics = readEffectiveTopics(db, rows, verdicts, tags);
+  const context = readFeedRowContext(db, rows);
   return rows
-    .filter((row) => !(verdicts.get(row.id)?.modelRejected ?? false))
-    .filter((row) => matchesTopic(topics.get(row.id), filter.topicId))
-    .map((row) =>
-      toFeedItem(
-        row,
-        tags.get(row.id) ?? [],
-        topics.get(row.id) ?? null,
-        verdicts.get(row.id)?.score ?? null,
-        recommendations.get(row.id) ?? null,
-        isRecommendable(row, verdicts.get(row.id)),
-      ),
-    );
+    .filter((row) => !(context.verdicts.get(row.id)?.modelRejected ?? false))
+    .filter((row) => matchesTopic(context.topics.get(row.id), filter.topicId))
+    .map((row) => feedItemFromContext(row, context));
 }
 
 /** 北京日历日键（UTC+8，无夏令时）；与 SQLite date(first_seen_at, '+8 hours') 同一口径。 */
@@ -243,6 +255,24 @@ function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
 }
 
 /**
+ * 稍后读：只取收藏过的条目，不受淘汰原因、反馈和模型判断影响。
+ * 排序与情报一致（北京采集日期倒序、组内发布时间倒序），页面才能直接复用 DayList 按天切段。
+ */
+export function readSavedFeed(db: DatabaseSync): FeedItem[] {
+  const rows = db
+    .prepare(
+      `SELECT ${ITEM_COLUMNS}
+       FROM items i
+       WHERE EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id)
+       ORDER BY ${LIST_ORDER_BY}`,
+    )
+    .all() as unknown as FeedRow[];
+
+  const context = readFeedRowContext(db, rows);
+  return rows.map((row) => feedItemFromContext(row, context));
+}
+
+/**
  * 精选（原「值得读」）= 未被屏蔽/数字筛选/👎 淘汰，且（排序分百分制整数 ≥ 门槛 或 有 👍）。
  * 门槛在读取时按当前设置计算，改了立即生效，不重新调用模型；👍 的条目即使分不够也留在精选。
  * 先按北京采集日期倒序分组，组内按排序分降序；没有打分的 👍 条目 score 为 null、按 0 排在后面。
@@ -264,22 +294,10 @@ export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
     )
     .all(...params) as unknown as LikedRow[];
 
-  const tags = readTagsForItems(
-    db,
-    rows.map((row) => row.id),
-  );
-  const verdicts = readModelVerdicts(
-    db,
-    rows.map((row) => row.id),
-  );
-  const recommendations = readRecommendations(
-    db,
-    rows.map((row) => row.id),
-  );
-  const topics = readEffectiveTopics(db, rows, verdicts, tags);
+  const context = readFeedRowContext(db, rows);
   const items: LikedFeedItem[] = [];
   for (const row of rows) {
-    const verdict = verdicts.get(row.id);
+    const verdict = context.verdicts.get(row.id);
     const feedbackUp = row.feedback_verdict === "up";
     if (!feedbackUp) {
       // 模型落选（广告、无主题或低于达标线）的条目留在落选列表，不能再同时进精选。
@@ -288,16 +306,9 @@ export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
       // 与卡片展示同一口径：没有打分不算达标，即使门槛设成 0 也不能进。
       if (score === null || Math.round(score * 100) < settings.pickMinScore) continue;
     }
-    if (!matchesTopic(topics.get(row.id), filter.topicId)) continue;
+    if (!matchesTopic(context.topics.get(row.id), filter.topicId)) continue;
     items.push({
-      ...toFeedItem(
-        row,
-        tags.get(row.id) ?? [],
-        topics.get(row.id) ?? null,
-        verdict?.score ?? null,
-        recommendations.get(row.id) ?? null,
-        isRecommendable(row, verdict),
-      ),
+      ...feedItemFromContext(row, context),
       feedback:
         feedbackUp && row.feedback_created_at !== null
           ? { verdict: "up" as const, reason: row.feedback_reason, createdAt: row.feedback_created_at }
@@ -344,36 +355,17 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
     )
     .all(...params) as unknown as RejectedRow[];
 
-  const tags = readTagsForItems(
-    db,
-    rows.map((row) => row.id),
-  );
-  const verdicts = readModelVerdicts(
-    db,
-    rows.map((row) => row.id),
-  );
-  const recommendations = readRecommendations(
-    db,
-    rows.map((row) => row.id),
-  );
-  const topics = readEffectiveTopics(db, rows, verdicts, tags);
+  const context = readFeedRowContext(db, rows);
   const items: RejectedFeedItem[] = [];
   for (const row of rows) {
-    const verdict = verdicts.get(row.id);
+    const verdict = context.verdicts.get(row.id);
     const modelRejected = verdict?.modelRejected ?? false;
     const rejectionReason = row.rejection_reason ?? (modelRejected ? ("below_threshold" as const) : null);
     if (rejectionReason === null) continue;
     if (filter.reason !== null && rejectionReason !== filter.reason) continue;
-    if (!matchesTopic(topics.get(row.id), filter.topicId)) continue;
+    if (!matchesTopic(context.topics.get(row.id), filter.topicId)) continue;
     items.push({
-      ...toFeedItem(
-        row,
-        tags.get(row.id) ?? [],
-        topics.get(row.id) ?? null,
-        verdict?.score ?? null,
-        recommendations.get(row.id) ?? null,
-        isRecommendable(row, verdict),
-      ),
+      ...feedItemFromContext(row, context),
       rejectionReason,
       screening: verdict?.screening ?? null,
       judgment: verdict?.judgment ?? null,
@@ -657,6 +649,7 @@ function toFeedItem(
     topicId: topic?.id ?? null,
     topicName: topic?.name ?? null,
     score,
+    bookmarked: Boolean(row.bookmarked),
   };
 }
 
