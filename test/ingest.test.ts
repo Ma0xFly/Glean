@@ -448,7 +448,7 @@ test("发布时间解析成 ISO UTC；解析不了按未知处理且条目不丢
 
   assert.deepEqual(
     (await getFeed(server)).map((entry) => entry.title),
-    ["已知时间", "未知时间"],
+    ["未知时间", "已知时间"],
   );
 });
 

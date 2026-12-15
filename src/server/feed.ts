@@ -160,9 +160,12 @@ const ITEM_COLUMNS = `i.id, i.source, i.collection_method, i.search_term, i.coll
   i.url, i.title, i.author, i.published_at, i.first_seen_at, i.summary, i.content, i.transcript, i.engagement, i.rejection_reason,
   EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id) AS bookmarked`;
 
-/** 情报和落选共用：北京采集日期倒序 → 组内发布时间倒序（未知最后）→ id 倒序。 */
+/**
+ * 情报、落选和稍后读共用：北京采集日期倒序 → 组内采集时间倒序 → id 倒序。
+ * 同一批入库的 first_seen_at 只差毫秒甚至相同，用 id 倒序保证同批顺序稳定。
+ */
 const LIST_ORDER_BY = `date(i.first_seen_at, '+8 hours') DESC,
-  (i.published_at IS NULL) ASC, i.published_at DESC, i.id DESC`;
+  i.first_seen_at DESC, i.id DESC`;
 
 /** 归属主题是否命中筛选；没有归属时不命中任何具体主题。 */
 function matchesTopic(topic: { id: number } | null | undefined, topicId: number | null): boolean {
@@ -201,8 +204,7 @@ function feedItemFromContext(row: FeedRow, context: FeedRowContext): FeedItem {
 /**
  * 情报只取「没有被淘汰、也还没有反馈」的条目。
  * 模型落选在读取后按当前设置判断，不在 SQL 里重复一份判定逻辑。
- * 先按北京采集日期倒序分组，组内按发布时间倒序（未知时间最后）；发布时间按 ISO 字符串比较
- * （入库时已统一成 UTC），同时间用 id 倒序稳定排序。
+ * 先按北京采集日期倒序分组，组内按采集时间倒序，新采的排最前；同一时刻用 id 倒序稳定排序。
  */
 export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
   const clauses = [
@@ -256,7 +258,7 @@ function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
 
 /**
  * 稍后读：只取收藏过的条目，不受淘汰原因、反馈和模型判断影响。
- * 排序与情报一致（北京采集日期倒序、组内发布时间倒序），页面才能直接复用 DayList 按天切段。
+ * 排序与情报一致（北京采集日期倒序、组内采集时间倒序），页面才能直接复用 DayList 按天切段。
  */
 export function readSavedFeed(db: DatabaseSync): FeedItem[] {
   const rows = db

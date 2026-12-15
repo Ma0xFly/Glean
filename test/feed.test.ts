@@ -103,7 +103,7 @@ function item(overrides: Record<string, unknown> = {}): Record<string, unknown> 
   return { title: "标题", url: `https://example.com/${randomUUID()}`, ...overrides };
 }
 
-test("/api/feed 返回全部情报，同一采集日内按发布时间从新到旧，未知时间排最后", async (t) => {
+test("/api/feed 返回全部情报，同一采集日内按采集时间从新到旧，同批按 id 倒序", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
@@ -138,10 +138,11 @@ test("/api/feed 返回全部情报，同一采集日内按发布时间从新到�
   assert.equal(feed.status, 200);
   assert.deepEqual(
     feed.body.items.map((entry) => entry.title),
-    ["最新", "同日后推", "同日先推", "最早", "未知时间"],
+    ["同日后推", "同日先推", "最新", "未知时间", "最早"],
   );
 
-  const newest = feed.body.items[0]!;
+  const newest = feed.body.items.find((entry) => entry.title === "最新");
+  assert.ok(newest);
   assert.equal(newest.source, "bilibili");
   assert.equal(newest.collectionMethod, "keyword");
   assert.equal(newest.searchTerm, "herdr");
@@ -158,8 +159,10 @@ test("/api/feed 返回全部情报，同一采集日内按发布时间从新到�
     { id: tagA1, name: "标签 A1", topicId: topicA, topicName: "主题 A", keywordId: null },
   ]);
 
-  assert.equal(feed.body.items[4]!.publishedAt, null);
-  assert.deepEqual(feed.body.items[4]!.tags, [
+  const unknown = feed.body.items.find((entry) => entry.title === "未知时间");
+  assert.ok(unknown);
+  assert.equal(unknown.publishedAt, null);
+  assert.deepEqual(unknown.tags, [
     { id: tagB1, name: "标签 B1", topicId: topicB, topicName: "主题 B", keywordId: null },
   ]);
 
@@ -262,26 +265,26 @@ test("/api/feed 的主题筛选按公众号订阅归属公众号文章", async (
   assert.deepEqual(emptyTopic.body.items, []);
 });
 
-test("/api/feed 按北京采集日期倒序分组，组内按发布时间倒序、未知时间最后，并返回 firstSeenAt", async (t) => {
+test("/api/feed 按北京采集日期倒序分组，组内按采集时间倒序、同一时刻按 id 倒序，并返回 firstSeenAt", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
   const pushed = await push(server, "bilibili", [
     item({ title: "前一日采集", publishedAt: "2026-12-20T00:00:00Z" }),
-    item({ title: "当日内旧发布", publishedAt: "2026-12-10T00:00:00Z" }),
-    item({ title: "当日内新发布", publishedAt: "2026-12-14T00:00:00Z" }),
-    item({ title: "当日未知发布" }),
-    item({ title: "同日同发布先推", publishedAt: "2026-12-13T00:00:00Z" }),
-    item({ title: "同日同发布后推", publishedAt: "2026-12-13T00:00:00Z" }),
+    item({ title: "当日早批新发布", publishedAt: "2026-12-14T00:00:00Z" }),
+    item({ title: "当日早批未知发布" }),
+    item({ title: "当日同时先推", publishedAt: "2026-12-01T00:00:00Z" }),
+    item({ title: "当日同时后推", publishedAt: "2026-12-02T00:00:00Z" }),
+    item({ title: "当日晚批旧发布", publishedAt: "2026-12-10T00:00:00Z" }),
   ]);
   assert.equal(pushed.status, 200);
   const ids = pushed.body.results.map((entry) => entry.id!);
   const seenAt = [
     "2026-12-13T15:30:00.000Z", // 北京 12-13 23:30
-    "2026-12-14T01:00:00.000Z", // 北京 12-14 09:00
-    "2026-12-14T02:00:00.000Z",
-    "2026-12-13T16:30:00.000Z", // 北京 12-14 00:30，跨 UTC 日界但仍属 12-14
-    "2026-12-14T03:00:00.000Z",
+    "2026-12-14T01:00:00.000Z", // 以下均为北京 12-14
+    "2026-12-14T01:30:00.000Z",
+    "2026-12-14T02:30:00.000Z",
+    "2026-12-14T02:30:00.000Z", // 同一时刻靠 id 倒序
     "2026-12-14T04:00:00.000Z",
   ];
   setFirstSeenAt(
@@ -291,31 +294,33 @@ test("/api/feed 按北京采集日期倒序分组，组内按发布时间倒序�
 
   const feed = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`);
   assert.equal(feed.status, 200);
+  // 同一天里后一批排在前面；晚批的发布时间故意更旧，确认排序只看采集时间。
   assert.deepEqual(
     feed.body.items.map((entry) => entry.title),
     [
-      "当日内新发布",
-      "同日同发布后推",
-      "同日同发布先推",
-      "当日内旧发布",
-      "当日未知发布",
+      "当日晚批旧发布",
+      "当日同时后推",
+      "当日同时先推",
+      "当日早批未知发布",
+      "当日早批新发布",
       "前一日采集",
     ],
   );
-  assert.equal(feed.body.items[0]!.firstSeenAt, "2026-12-14T02:00:00.000Z");
+  assert.equal(feed.body.items[0]!.firstSeenAt, "2026-12-14T04:00:00.000Z");
   assert.equal(
-    feed.body.items.find((entry) => entry.title === "当日未知发布")?.firstSeenAt,
-    "2026-12-13T16:30:00.000Z",
+    feed.body.items.find((entry) => entry.title === "当日早批未知发布")?.firstSeenAt,
+    "2026-12-14T01:30:00.000Z",
   );
 });
 
-test("/api/feed?view=rejected 也按北京采集日期倒序分组", async (t) => {
+test("/api/feed?view=rejected 也按北京采集日期倒序分组，组内按采集时间倒序", async (t) => {
   const server = await startTestServer({ ingestToken: TOKEN });
   t.after(() => server.close());
 
   const pushed = await push(server, "bilibili", [
     item({ title: "前一日落选", publishedAt: "2026-12-20T00:00:00Z" }),
-    item({ title: "当日落选", publishedAt: "2026-12-10T00:00:00Z" }),
+    item({ title: "当日落选", publishedAt: "2026-12-14T00:00:00Z" }),
+    item({ title: "当日晚批落选", publishedAt: "2026-12-01T00:00:00Z" }),
   ]);
   assert.equal(pushed.status, 200);
   const ids = pushed.body.results.map((entry) => entry.id!);
@@ -328,13 +333,14 @@ test("/api/feed?view=rejected 也按北京采集日期倒序分组", async (t) =
   setFirstSeenAt(server, [
     { id: ids[0]!, firstSeenAt: "2026-12-13T15:30:00.000Z" },
     { id: ids[1]!, firstSeenAt: "2026-12-13T16:30:00.000Z" }, // 北京 12-14 00:30
+    { id: ids[2]!, firstSeenAt: "2026-12-14T04:00:00.000Z" }, // 北京 12-14 12:00
   ]);
 
   const rejected = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?view=rejected`);
   assert.equal(rejected.status, 200);
   assert.deepEqual(
     rejected.body.items.map((entry) => entry.title),
-    ["当日落选", "前一日落选"],
+    ["当日晚批落选", "当日落选", "前一日落选"],
   );
 });
 
@@ -359,7 +365,7 @@ test("/api/feed 的 q 搜标题和简介、英文大小写不敏感，%/_ 按字
     requestJson(`${server.baseUrl}/api/feed?${new URLSearchParams(params)}`);
   const titles = (result: JsonResult<FeedPayload>): string[] => result.body.items.map((entry) => entry.title);
 
-  // 标题命中 + 简介命中，组内仍按发布时间倒序。
+  // 标题命中 + 简介命中；同一批里后推的在前，所以「闲聊」排在「Agent 入门」前。
   assert.deepEqual(titles(await search({ q: "agent" })), ["闲聊", "Agent 入门"]);
   assert.deepEqual(titles(await search({ q: "AGENT" })), ["闲聊", "Agent 入门"], "英文大小写不敏感");
   assert.deepEqual(titles(await search({ q: "工具使用" })), ["Agent 入门"], "简介也参与匹配");

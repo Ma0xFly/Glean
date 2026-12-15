@@ -605,7 +605,7 @@ test("落选接口按原因、信源、标签筛选，坏参数返回 400，详�
   const all = await rejectedFeed(server);
   assert.deepEqual(
     all.map((entry) => entry.title),
-    ["点过踩的", "被屏蔽的", "X超出", "B站超出", "未知时间落选"],
+    ["点过踩的", "X超出", "未知时间落选", "被屏蔽的", "B站超出"],
   );
   assert.deepEqual(
     Object.fromEntries(all.map((entry) => [entry.title, entry.rejectionReason])),
@@ -623,7 +623,7 @@ test("落选接口按原因、信源、标签筛选，坏参数返回 400，详�
   const byReason = await rejectedFeed(server, "&reason=out_of_range");
   assert.deepEqual(
     byReason.map((entry) => entry.title),
-    ["X超出", "B站超出", "未知时间落选"],
+    ["X超出", "未知时间落选", "B站超出"],
   );
   const bySource = await rejectedFeed(server, "&source=x");
   assert.deepEqual(
@@ -633,7 +633,7 @@ test("落选接口按原因、信源、标签筛选，坏参数返回 400，详�
   const byTag = await rejectedFeed(server, `&tagId=${tagA}`);
   assert.deepEqual(
     byTag.map((entry) => entry.title),
-    ["被屏蔽的", "B站超出", "未知时间落选"],
+    ["未知时间落选", "被屏蔽的", "B站超出"],
   );
   const byTopic = await rejectedFeed(server, `&topicId=${topicB}`);
   assert.deepEqual(
