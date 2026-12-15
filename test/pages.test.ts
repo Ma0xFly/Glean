@@ -828,3 +828,29 @@ test("稍后读只列收藏条目并按采集日期分组，空状态、导航�
   assert.ok(!savedEmptyAgain.includes("收藏旧条目"));
   assert.ok(savedEmptyAgain.includes("还没有收藏"));
 });
+
+test("主题切换有自动（跟随系统）、浅色、深色三档，服务端默认选中自动档", async (t) => {
+  const server = await startPagesServer(t);
+  const markup = renderedMarkup(await (await fetch(`${server.baseUrl}/`)).text());
+
+  const groups = [...markup.matchAll(/<div[^>]*role="radiogroup"[^>]*aria-label="主题"[^>]*>[\s\S]*?<\/div>/g)].map(
+    (match) => match[0],
+  );
+  assert.ok(groups.length > 0, "页面应渲染主题切换器");
+
+  const labels = ["自动（跟随系统）", "浅色", "深色"];
+  for (const group of groups) {
+    const radios = [...group.matchAll(/<button[^>]*role="radio"[^>]*>[\s\S]*?<\/button>/g)].map((match) => match[0]);
+    assert.equal(radios.length, 3, "主题切换应有三个选项");
+    labels.forEach((label, i) => {
+      const radio = radios[i]!;
+      assert.ok(radio.includes(`aria-label="${label}"`), `选项 ${label} 缺少 aria-label`);
+      assert.ok(radio.includes(`title="${label}"`), `选项 ${label} 缺少 title`);
+      assert.ok(radio.includes(`<span class="sr-only">${label}</span>`), `选项 ${label} 缺少读屏文案`);
+      assert.ok(
+        radio.includes(`aria-checked="${label === labels[0] ? "true" : "false"}"`),
+        `服务端默认只选中自动档，实际 ${label} 选中态不对`,
+      );
+    });
+  }
+});
