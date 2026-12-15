@@ -9,6 +9,7 @@ import { registerFeedbackRoutes } from "./feedback.ts";
 import { createIngestFailureHandler, createIngestHandler, ingestBodyLimit } from "./ingest.ts";
 import { registerManualRoutes } from "./manual.ts";
 import { registerModelSettingsRoutes } from "./model-settings.ts";
+import { registerReadRoutes } from "./reads.ts";
 import { ensureRulesConsistent, registerRuleRoutes } from "./rules.ts";
 import { registerRunRoutes } from "./runs.ts";
 
@@ -47,6 +48,7 @@ export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
   registerFeedRoutes(app, db);
   registerFeedbackRoutes(app, db);
   registerBookmarkRoutes(app, db);
+  registerReadRoutes(app, db);
   // 模型设置也是后台接口的一部分：读取层每次查库，保存后无需重启。
   registerModelSettingsRoutes(app, db);
   // 规则管理接口和页面 action 共用 src/server/rules.ts 里的同一套校验与重判。

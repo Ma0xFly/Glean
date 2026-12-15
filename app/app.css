@@ -22,6 +22,9 @@
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
   --color-raised: var(--raised);
+  --color-read-bg: var(--read-bg);
+  --color-read-bg-hover: var(--read-bg-hover);
+  --color-read-ink: var(--read-ink);
   --color-ink: var(--ink);
   --color-ink-2: var(--ink-2);
   --color-ink-3: var(--ink-3);
@@ -81,6 +84,9 @@
   --ink-2: #303c42;
   --ink-3: #59656b;
   --ink-4: #657176;
+  --read-bg: #f0ede4;
+  --read-bg-hover: #e9e5da;
+  --read-ink: var(--ink);
   --line: #dfe4e1;
   --line-strong: #d1d9d5;
   --line-soft: #e9ede9;
@@ -115,6 +121,9 @@
   --ink-2: #d2dada;
   --ink-3: #a5b0b3;
   --ink-4: #89979d;
+  --read-bg: #0f1619;
+  --read-bg-hover: #121b1e;
+  --read-ink: #b3bfbf;
   --line: rgba(255, 255, 255, 0.08);
   --line-strong: rgba(255, 255, 255, 0.12);
   --line-soft: rgba(255, 255, 255, 0.06);
@@ -228,10 +237,18 @@
 
 /* 卡片和「井」做成 utility，带变体也能用（比如桌面是卡片、手机是普通行）。 */
 @utility card {
-  background: var(--surface);
+  background: var(--card-bg, var(--surface));
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
+}
+/* 已读卡片底色：桌面由 card 读取 --card-bg，手机行另有 bg-read-bg；
+   用变量而不是再写一层 background，避免和 lg:card 的规则顺序互相覆盖。 */
+@utility card-read {
+  --card-bg: var(--read-bg);
+  &:hover {
+    --card-bg: var(--read-bg-hover);
+  }
 }
 @utility well {
   background-color: var(--well);

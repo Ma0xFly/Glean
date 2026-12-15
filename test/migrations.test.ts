@@ -13,6 +13,7 @@ const EXPECTED_TABLES = [
   "feedback",
   "item_recommendations",
   "item_tags",
+  "item_reads",
   "items",
   "keywords",
   "label_assignments",
@@ -44,5 +45,5 @@ test("空数据库启动后自动建出全部表，并开启 WAL", async (t) => 
 
   // 每次新增一段迁移 user_version 就加 1；这里锁住段数，防止迁移被漏掉或重复执行。
   const version = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  assert.equal(version.user_version, 6);
+  assert.equal(version.user_version, 7);
 });

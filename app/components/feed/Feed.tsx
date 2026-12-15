@@ -108,7 +108,11 @@ function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode;
   const publishedAt = formatBeijingTime(item.publishedAt);
   const percent = scorePercent(item.score);
   return (
-    <article className="relative min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4">
+    <article
+      className={`relative min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4${
+        item.read ? " card-read bg-read-bg hover:bg-read-bg-hover" : ""
+      }`}
+    >
       <header className="flex min-h-[22px] items-center gap-2 text-[12.5px] leading-[18px] text-ink-4">
         <span className="inline-flex h-[22px] shrink-0 items-center rounded-full bg-bg-sunk px-2 text-[11.5px] font-medium text-ink-3 ring-1 ring-inset ring-line-soft">
           {sourceLabel(item.source)}
@@ -125,11 +129,22 @@ function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode;
       <Link to={`/items/${item.id}`} className="after:absolute after:inset-0 after:content-['']">
         <span className="sr-only">查看详情：{item.title}</span>
       </Link>
-      <h3 className="relative z-10 mt-1.5 text-[16.5px] font-semibold leading-[1.5] tracking-tight text-ink lg:text-[17px]">
+      <h3
+        className={`relative z-10 mt-1.5 text-[16.5px] font-semibold leading-[1.5] tracking-tight lg:text-[17px] ${
+          item.read ? "text-read-ink" : "text-ink"
+        }`}
+      >
+        {item.read ? <span className="sr-only">已读</span> : null}
         <a
           href={item.url}
           target="_blank"
           rel="noopener noreferrer"
+          data-mark-read={item.id}
+          onClick={() => {
+            // 整卡点击由详情页 loader 标已读；标题外链开新标签页，不会经过 loader，
+            // 所以在这里先发 keepalive 请求，失败也不阻止打开原文。
+            void fetch(`/api/items/${item.id}/read`, { method: "POST", keepalive: true }).catch(() => {});
+          }}
           className="transition-colors hover:text-accent"
         >
           {item.title}
