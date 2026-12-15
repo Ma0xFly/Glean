@@ -9,6 +9,8 @@ COPY app ./app
 # app/routes 静态导入 src/server 的同一套业务函数，构建时同样需要源码；
 # 与 app 相邻拷贝，改路由或改服务端都会一起失效这一层。
 COPY src ./src
+# public/（图标、favicon）要由构建拷进 build/client，否则生产镜像里静态文件会 404。
+COPY public ./public
 RUN npm run build
 
 FROM node:24-alpine AS runtime

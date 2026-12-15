@@ -61,6 +61,11 @@ export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
   if (staticRoot) {
     // 只有带哈希的构建资源走静态文件；其余路径交给 React Router 渲染。
     app.use("/assets/*", serveStatic({ root: staticRoot }));
+    // 品牌图标从 public/ 拷到 build/client 根；不在这里放行的话会被当成路由 404。
+    for (const file of ["/favicon.ico", "/favicon-32.png", "/apple-touch-icon.png"]) {
+      app.use(file, serveStatic({ root: staticRoot }));
+    }
+    app.use("/icons/*", serveStatic({ root: staticRoot }));
   }
 
   return app;
