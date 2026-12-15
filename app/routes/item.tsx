@@ -6,6 +6,7 @@ import { readItemDetail, type FeedItemDetail } from "../../src/server/feed.ts";
 import { FEEDBACK_REASON_MAX_LENGTH } from "../../src/server/feedback.ts";
 import { saveItemFormSubmission } from "../../src/server/item-actions.ts";
 import { probabilityText } from "../../src/server/model-verdict.ts";
+import { markItemRead } from "../../src/server/reads.ts";
 import { BookmarkButton } from "../components/feed/BookmarkButton";
 import { PhoneBar } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
@@ -28,7 +29,10 @@ export async function loader({ params }: LoaderFunctionArgs) {
   const id = Number(params.id);
   // 非法编号和查无此条都按 404：对页面来说两者没有区别，不必暴露库里的编号规则。
   if (!Number.isInteger(id) || id <= 0) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
-  const item = readItemDetail(getDatabase(), id);
+  const db = getDatabase();
+  // 详情页是「看过」的入口：先标已读再读详情，返回的 item.read 才是 true。
+  if (!markItemRead(db, id).ok) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
+  const item = readItemDetail(db, id);
   if (!item) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
   return { item };
 }

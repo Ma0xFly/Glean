@@ -266,6 +266,14 @@ const MIGRATIONS: readonly string[] = [
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   ) STRICT;
   `,
+  // 第 7 段：已读标记。单独一张表，不写进 items：只服务卡片展示，
+  // 不参与反馈的落选判定和列表筛选；item_id 做主键天然去重，重复标已读不更新首次时间。
+  `
+  CREATE TABLE item_reads (
+    item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    read_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  ) STRICT;
+  `,
 ];
 
 export function openDatabase(filename: string): DatabaseSync {

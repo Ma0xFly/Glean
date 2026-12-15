@@ -63,6 +63,8 @@ export interface FeedItem {
   score: number | null;
   /** 是否在稍后读里收藏；与反馈、落选规则无关。 */
   bookmarked: boolean;
+  /** 点过标题外链或进过详情页；只用于展示区分，不影响筛选和排序。 */
+  read: boolean;
 }
 
 export interface FeedFeedback {
@@ -138,6 +140,7 @@ interface FeedRow {
   engagement: string | null;
   rejection_reason: string | null;
   bookmarked: number;
+  read: number;
 }
 
 interface FeedbackRow {
@@ -158,7 +161,8 @@ interface RejectedRow extends FeedRow {
 
 const ITEM_COLUMNS = `i.id, i.source, i.collection_method, i.search_term, i.collection_conditions,
   i.url, i.title, i.author, i.published_at, i.first_seen_at, i.summary, i.content, i.transcript, i.engagement, i.rejection_reason,
-  EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id) AS bookmarked`;
+  EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id) AS bookmarked,
+  EXISTS (SELECT 1 FROM item_reads r WHERE r.item_id = i.id) AS read`;
 
 /**
  * 情报、落选和稍后读共用：北京采集日期倒序 → 组内采集时间倒序 → id 倒序。
@@ -652,6 +656,7 @@ function toFeedItem(
     topicName: topic?.name ?? null,
     score,
     bookmarked: Boolean(row.bookmarked),
+    read: Boolean(row.read),
   };
 }
 

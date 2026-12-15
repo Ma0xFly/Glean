@@ -859,3 +859,73 @@ test("主题切换有自动（跟随系统）、浅色、深色三档，服务�
     });
   }
 });
+
+test("详情页 loader 标已读，卡片用底色与标题色区分已读，标题外链带标记", async (t) => {
+  const server = await startPagesServer(t);
+  const readUrl = `https://example.com/${randomUUID()}`;
+  const unreadUrl = `https://example.com/${randomUUID()}`;
+  const pushed = await fetch(`${server.baseUrl}/api/ingest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: "x",
+      items: [
+        { title: "已读条目", url: readUrl },
+        { title: "未读条目", url: unreadUrl },
+      ],
+    }),
+  });
+  assert.equal(pushed.status, 200);
+  const ingested = (await pushed.json()) as IngestResponse;
+  const [readId, unreadId] = ingested.results.map((entry) => entry.id!);
+  assert.ok(readId && unreadId);
+
+  const mark = await fetch(`${server.baseUrl}/api/items/${readId}/read`, { method: "POST" });
+  assert.equal(mark.status, 200);
+
+  const home = renderedMarkup(await (await fetch(`${server.baseUrl}/`)).text());
+  const cards = home.split("<article").slice(1);
+  const readCard = cards.find((card) => card.includes("已读条目"));
+  const unreadCard = cards.find((card) => card.includes("未读条目"));
+  assert.ok(readCard && unreadCard);
+
+  assert.ok(readCard.includes("bg-read-bg"), "已读卡片带已读底色类");
+  assert.ok(readCard.includes("card-read"), "桌面已读卡片用 card-read 覆盖卡片底色");
+  assert.ok(readCard.includes("text-read-ink"), "已读标题用 read-ink，深色下弱化");
+  assert.ok(readCard.includes('<span class="sr-only">已读</span>'), "已读有读屏提示");
+  assert.ok(!unreadCard.includes("bg-read-bg"), "未读卡片不带已读底色");
+  assert.ok(!unreadCard.includes("card-read"));
+  assert.ok(!unreadCard.includes("text-read-ink"));
+  assert.ok(!unreadCard.includes('<span class="sr-only">已读</span>'));
+
+  assert.ok(
+    readCard.includes(`href="${readUrl}" target="_blank" rel="noopener noreferrer" data-mark-read="${readId}"`),
+    "标题外链带已读标记，点击时先 POST 已读再照常跳转",
+  );
+  assert.ok(
+    unreadCard.includes(`href="${unreadUrl}" target="_blank" rel="noopener noreferrer" data-mark-read="${unreadId}"`),
+  );
+
+  // 稍后读复用同一张卡片，read 字段同样来自 readSavedFeed。
+  for (const id of [readId, unreadId]) {
+    assert.equal((await fetch(`${server.baseUrl}/api/items/${id}/bookmark`, { method: "POST" })).status, 200);
+  }
+  const savedMarkup = renderedMarkup(await (await fetch(`${server.baseUrl}/saved`)).text());
+  const savedCards = savedMarkup.split("<article").slice(1);
+  const savedReadCard = savedCards.find((card) => card.includes("已读条目"));
+  const savedUnreadCard = savedCards.find((card) => card.includes("未读条目"));
+  assert.ok(savedReadCard?.includes("bg-read-bg") && savedReadCard.includes("text-read-ink"));
+  assert.ok(savedUnreadCard && !savedUnreadCard.includes("bg-read-bg"));
+
+  // 整卡进详情由 loader 标已读：进过详情后返回列表，该条变为已读样式。
+  const detail = await fetch(`${server.baseUrl}/items/${unreadId}`);
+  assert.equal(detail.status, 200);
+  assert.ok(renderedMarkup(await detail.text()).includes("未读条目"));
+  const detailAfter = await fetch(`${server.baseUrl}/api/items/${unreadId}`);
+  const detailBody = (await detailAfter.json()) as { item: { read: boolean } };
+  assert.equal(detailBody.item.read, true, "进详情页后该条 read=true");
+
+  const homeAfter = renderedMarkup(await (await fetch(`${server.baseUrl}/`)).text());
+  const unreadCardAfter = homeAfter.split("<article").slice(1).find((card) => card.includes("未读条目"));
+  assert.ok(unreadCardAfter?.includes("bg-read-bg"), "返回列表后该条显示已读底色");
+});
