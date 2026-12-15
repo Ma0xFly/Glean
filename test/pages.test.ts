@@ -227,7 +227,7 @@ test("卡片显示百分制整数分数，未打分的条目不显示分数；�
   assert.deepEqual(cappedCardText.match(/\d+ 分/g), ["100 分"], "超过 100 的原始分夹在 100");
 });
 
-test("列表按北京采集日期分组，时间栏显示采集时刻，卡片发布前缀；精选沿用日期分组并按分数降序", async (t) => {
+test("列表按北京采集日期分组，组内情报按采集时间、精选按分数排序，时间栏显示采集时刻", async (t) => {
   const server = await startPagesServer(t);
 
   // 权重固定成 1 / 0，门槛 50，让 50 分和 100 分条目都进精选，专门验证组内按分数排序。
@@ -253,8 +253,8 @@ test("列表按北京采集日期分组，时间栏显示采集时刻，卡片�
       source: "bilibili",
       items: [
         { title: "十四日采低分", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-11T00:00:00Z" },
-        { title: "十四日采高分", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-11-15T00:00:00Z" },
-        { title: "十三日采高分", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-20T00:00:00Z" },
+        { title: "十四日采高分", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-20T00:00:00Z" },
+        { title: "十三日采高分", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-21T00:00:00Z" },
       ],
     }),
   });
@@ -263,7 +263,8 @@ test("列表按北京采集日期分组，时间栏显示采集时刻，卡片�
   const [lowId, highId, previousDayId] = ingested.results.map((entry) => entry.id!);
   assert.ok(lowId && highId && previousDayId);
 
-  // 低分条目发布时间更新，保证情报组内按发布时间、精选组内按排序分排出相反顺序。
+  // 高分条目早采、低分条目晚采，且低分发布时间更旧：情报按采集时间排出低分在前，
+  // 精选仍按排序分排出高分在前，两组顺序相反。
   seedScreening(server, lowId, { topicId: topic.id });
   seedJudgment(server, lowId, topic.id, { fit: 2, actionable: 1 });
   seedScreening(server, highId, { topicId: topic.id });
@@ -272,8 +273,8 @@ test("列表按北京采集日期分组，时间栏显示采集时刻，卡片�
   seedJudgment(server, previousDayId, topic.id, { fit: 3, actionable: 3 });
 
   setFirstSeenAt(server, [
-    { id: lowId, firstSeenAt: "2026-12-13T16:30:00.000Z" }, // 北京 12-14 00:30
-    { id: highId, firstSeenAt: "2026-12-14T05:45:00.000Z" }, // 北京 12-14 13:45
+    { id: lowId, firstSeenAt: "2026-12-14T05:45:00.000Z" }, // 北京 12-14 13:45（晚批）
+    { id: highId, firstSeenAt: "2026-12-13T16:30:00.000Z" }, // 北京 12-14 00:30（早批）
     { id: previousDayId, firstSeenAt: "2026-12-13T15:30:00.000Z" }, // 北京 12-13 23:30
   ]);
 
@@ -291,7 +292,11 @@ test("列表按北京采集日期分组，时间栏显示采集时刻，卡片�
   assert.ok(!homeDay14.includes("十三日采高分"), "不同采集日不混在同一组");
   assert.ok(
     homeDay14.indexOf("十四日采低分") < homeDay14.indexOf("十四日采高分"),
-    "同一采集日内按发布时间从新到旧",
+    "同一采集日内按采集时间从新到旧，不看发布时间",
+  );
+  assert.ok(
+    homeMarkup.replace(/<[^>]*>/g, "").includes("按采集日期分组，组内按采集时间从新到旧"),
+    "情报页文案说明组内按采集时间排序",
   );
   assert.ok(
     homeMarkup.indexOf('aria-label="12月14日"') < homeMarkup.indexOf('aria-label="12月13日"'),
@@ -318,7 +323,7 @@ test("列表按北京采集日期分组，时间栏显示采集时刻，卡片�
   assert.ok(worthDay14.includes("十四日采低分") && worthDay14.includes("十四日采高分"));
   assert.ok(
     worthDay14.indexOf("十四日采高分") < worthDay14.indexOf("十四日采低分"),
-    "精选同一天组内按排序分从高到低",
+    "精选仍按排序分从高到低，不受采集时间影响",
   );
   assert.ok(
     worthMarkup.indexOf('aria-label="12月14日"') < worthMarkup.indexOf('aria-label="12月13日"'),

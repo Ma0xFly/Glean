@@ -113,7 +113,7 @@ export default function Home() {
       <header className="hidden items-end justify-between gap-4 pb-3 pt-1 lg:flex">
         <div>
           <h1 className="text-[24px] font-semibold leading-[1.3] tracking-tight text-ink">情报</h1>
-          <p className="mt-1 text-[13px] text-ink-3">按采集日期分组，组内按发布时间从新到旧，时间为北京时间。</p>
+          <p className="mt-1 text-[13px] text-ink-3">按采集日期分组，组内按采集时间从新到旧，时间为北京时间。</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <SearchForm q={q} basePath="/" hidden={{ topicId, tagId }} className="w-[220px]" />
@@ -126,7 +126,7 @@ export default function Home() {
       </div>
 
       <div className="flex items-center justify-between py-2 lg:hidden">
-        <p className="text-[12.5px] text-ink-4">按采集日期分组，组内按发布时间从新到旧 · 北京时间</p>
+        <p className="text-[12.5px] text-ink-4">按采集日期分组，组内按采集时间从新到旧 · 北京时间</p>
         <span className="num text-[12px] text-ink-4">{items.length} 条</span>
       </div>
 

@@ -12,7 +12,7 @@ import { Wordmark } from "../components/Wordmark";
 
 export const meta: MetaFunction = () => [
   { title: "稍后读 · Glean" },
-  { name: "description", content: "收藏的条目，按采集日期分组，组内按发布时间从新到旧" },
+  { name: "description", content: "收藏的条目，按采集日期分组，组内按采集时间从新到旧" },
 ];
 
 export async function loader() {
@@ -47,14 +47,14 @@ export default function Saved() {
         <div>
           <h1 className="text-[24px] font-semibold leading-[1.3] tracking-tight text-ink">稍后读</h1>
           <p className="mt-1 text-[13px] text-ink-3">
-            收藏的条目，按采集日期分组，组内按发布时间从新到旧，时间为北京时间。
+            收藏的条目，按采集日期分组，组内按采集时间从新到旧，时间为北京时间。
           </p>
         </div>
         <span className="chip num shrink-0">{items.length} 条</span>
       </header>
 
       <div className="flex items-center justify-between py-2 lg:hidden">
-        <p className="text-[12.5px] text-ink-4">按采集日期分组，组内按发布时间从新到旧 · 北京时间</p>
+        <p className="text-[12.5px] text-ink-4">按采集日期分组，组内按采集时间从新到旧 · 北京时间</p>
         <span className="num text-[12px] text-ink-4">{items.length} 条</span>
       </div>
 
