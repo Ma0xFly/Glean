@@ -38,14 +38,10 @@ export function ThemeSwitch({ className = "" }: { className?: string }) {
   const choose = (key: ThemeOption) => {
     if (key === selected) return;
     const apply = () => {
-      if (key === "auto") {
-        setThemePreference(null);
-        // 清掉偏好后立即按当前系统上色，不用等订阅回调再刷一帧。
-        applyTheme(system);
-      } else {
-        setThemePreference(key);
-        applyTheme(key);
-      }
+      const next = key === "auto" ? null : key;
+      setThemePreference(next);
+      // 清掉偏好后立即按当前系统上色，不用等订阅回调再刷一帧。
+      applyTheme(next ?? system);
     };
     const doc = document as Document & { startViewTransition?: (callback: () => void) => unknown };
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
