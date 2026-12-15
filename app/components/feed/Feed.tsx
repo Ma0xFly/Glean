@@ -104,13 +104,17 @@ function TimelineSlot({ at, children }: { at: string | null; children: ReactNode
   );
 }
 
-function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode; badge?: ReactNode }) {
+export function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode; badge?: ReactNode }) {
   const publishedAt = formatBeijingTime(item.publishedAt);
   const percent = scorePercent(item.score);
+  // 标题外链开新标签页，当前页不经过详情 loader；本地先记一份已读让卡片立刻换色，
+  // 和父级传来的 item.read 取并集，服务端后续回流 true 时也能保持同步。
+  const [locallyRead, setLocallyRead] = useState(false);
+  const read = item.read || locallyRead;
   return (
     <article
       className={`relative min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4${
-        item.read ? " card-read bg-read-bg hover:bg-read-bg-hover" : ""
+        read ? " card-read bg-read-bg hover:bg-read-bg-hover" : ""
       }`}
     >
       <header className="flex min-h-[22px] items-center gap-2 text-[12.5px] leading-[18px] text-ink-4">
@@ -131,10 +135,10 @@ function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode;
       </Link>
       <h3
         className={`relative z-10 mt-1.5 text-[16.5px] font-semibold leading-[1.5] tracking-tight lg:text-[17px] ${
-          item.read ? "text-read-ink" : "text-ink"
+          read ? "text-read-ink" : "text-ink"
         }`}
       >
-        {item.read ? <span className="sr-only">已读</span> : null}
+        {read ? <span className="sr-only">已读</span> : null}
         <a
           href={item.url}
           target="_blank"
@@ -142,7 +146,8 @@ function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode;
           data-mark-read={item.id}
           onClick={() => {
             // 整卡点击由详情页 loader 标已读；标题外链开新标签页，不会经过 loader，
-            // 所以在这里先发 keepalive 请求，失败也不阻止打开原文。
+            // 所以先本地置已读让当前卡片立刻换色，再发 keepalive 请求落库，失败不影响打开原文。
+            setLocallyRead(true);
             void fetch(`/api/items/${item.id}/read`, { method: "POST", keepalive: true }).catch(() => {});
           }}
           className="transition-colors hover:text-accent"
