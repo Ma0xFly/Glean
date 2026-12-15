@@ -30,11 +30,11 @@ export async function loader({ params }: LoaderFunctionArgs) {
   // 非法编号和查无此条都按 404：对页面来说两者没有区别，不必暴露库里的编号规则。
   if (!Number.isInteger(id) || id <= 0) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
   const db = getDatabase();
-  // 详情页是「看过」的入口：先标已读再读详情，返回的 item.read 才是 true。
-  if (!markItemRead(db, id).ok) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
   const item = readItemDetail(db, id);
   if (!item) throw data({ error: "not_found", message: "条目不存在" }, { status: 404 });
-  return { item };
+  // 详情页是「看过」的入口：读取出条目后再标已读；返回副本直接带 read=true，省一次重查。
+  markItemRead(db, id);
+  return { item: { ...item, read: true } };
 }
 
 /** 详情页的反馈提交：写入后回到本条详情，看到最新的反馈状态。 */
