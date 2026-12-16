@@ -6,6 +6,9 @@ services:
     # 模型网关 magpie 只监听宿主机 127.0.0.1:3425，桥接网络里的容器连不上它；
     # 用 host 网络让容器和宿主机共享回环地址。服务本身仍只监听 127.0.0.1，不对外暴露。
     network_mode: host
+    # 容器内进程以 node(1000) 运行；宿主机挂载目录的属主不是 1000 时（如腾讯云 myx=1002）
+    # sqlite 文件会打不开，用 GLEAN_UID/GLEAN_GID 覆盖成宿主机用户。
+    user: "${GLEAN_UID:-1000}:${GLEAN_GID:-1000}"
     environment:
       NODE_ENV: production
       HOST: 127.0.0.1
