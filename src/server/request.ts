@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { readSessionCookie, verifySessionCookieValue } from "./auth.ts";
+import { hasValidSession } from "./auth.ts";
 
 export type WebHandler = (request: Request) => Promise<Response>;
 
@@ -23,21 +23,21 @@ function isStaticPath(pathname: string): boolean {
   return pathname.startsWith("/assets/") || pathname.startsWith("/icons/") || STATIC_FILES.has(pathname);
 }
 
-/** 由 Hono 处理的路径；开发模式也靠它决定是否绕过 Vite，否则 /login 会被 Vite 当成页面吃掉。 */
+const LOGIN_PATHS = new Set(["/login", "/logout"]);
+
+/** 由 Hono 处理的路径；包含静态资源，createServerHandler 据此直接分发而不落入页面路由。 */
 export function isServerPath(pathname: string): boolean {
-  return isApiPath(pathname) || isStaticPath(pathname) || pathname === "/login" || pathname === "/logout";
+  return isApiPath(pathname) || isStaticPath(pathname) || LOGIN_PATHS.has(pathname);
 }
 
 const AUTH_EXEMPT_EXACT: Record<string, true> = {
   "/health": true,
-  "/login": true,
-  "/logout": true,
   "/api/ingest": true,
 };
 
-/** 口令认证豁免路径：健康检查、登录登出、入库接口和公开静态资源。 */
+/** 不做会话校验的路径：公开的健康检查、登录登出、静态资源，以及自带 INGEST_TOKEN 鉴权的入库接口。 */
 export function isAuthExemptPath(pathname: string): boolean {
-  return AUTH_EXEMPT_EXACT[pathname] === true || pathname.startsWith("/api/ingest/") || isStaticPath(pathname);
+  return LOGIN_PATHS.has(pathname) || AUTH_EXEMPT_EXACT[pathname] === true || pathname.startsWith("/api/ingest/") || isStaticPath(pathname);
 }
 
 /**
@@ -54,11 +54,8 @@ export function createServerHandler(app: Hono, web: WebHandler, appPassword?: st
     if (isServerPath(pathname)) {
       return await app.fetch(request);
     }
-    if (appPassword && !isAuthExemptPath(pathname)) {
-      const sessionValue = readSessionCookie(request.headers.get("cookie"));
-      if (!sessionValue || !verifySessionCookieValue(appPassword, sessionValue)) {
-        return new Response(null, { status: 302, headers: { Location: "/login" } });
-      }
+    if (appPassword && !isAuthExemptPath(pathname) && !hasValidSession(appPassword, request.headers.get("cookie"))) {
+      return new Response(null, { status: 302, headers: { Location: "/login" } });
     }
     return web(request);
   };

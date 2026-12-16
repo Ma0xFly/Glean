@@ -4,12 +4,11 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   bearerTokenMatches,
   createSessionCookieValue,
+  hasValidSession,
   ingestTokenAuth,
-  readSessionCookie,
   SESSION_COOKIE_NAME,
   SESSION_TTL_MS,
   secretMatches,
-  verifySessionCookieValue,
 } from "./auth.ts";
 import { registerBookmarkRoutes } from "./bookmarks.ts";
 import { registerConfigRoutes } from "./config.server.ts";
@@ -119,8 +118,7 @@ export function createApp({ db, ingestToken, appPassword, staticRoot }: AppOptio
   app.get("/login", (c) => {
     // 未配置口令时登录没有意义；已有有效会话也直接回首页，避免重复登录。
     if (!appPassword) return c.redirect("/", 302);
-    const sessionValue = readSessionCookie(c.req.header("cookie"));
-    if (sessionValue && verifySessionCookieValue(appPassword, sessionValue)) {
+    if (hasValidSession(appPassword, c.req.header("cookie"))) {
       return c.redirect("/", 302);
     }
     return c.html(renderLoginPage());
@@ -149,20 +147,14 @@ export function createApp({ db, ingestToken, appPassword, staticRoot }: AppOptio
     // 入库接口自己校验 INGEST_TOKEN，其余 /api/* 都要求会话 Cookie；
     // 脚本可继续用同一入库令牌调用后台接口，避免采集端和页面共用口令。
     app.use("/api/*", async (c, next) => {
-      if (isAuthExemptPath(c.req.path)) {
-        await next();
-        return;
+      if (
+        !isAuthExemptPath(c.req.path) &&
+        !hasValidSession(appPassword, c.req.header("cookie")) &&
+        !bearerTokenMatches(ingestToken, c.req.header("authorization"))
+      ) {
+        return c.json({ error: "unauthorized" }, 401);
       }
-      const sessionValue = readSessionCookie(c.req.header("cookie"));
-      if (sessionValue && verifySessionCookieValue(appPassword, sessionValue)) {
-        await next();
-        return;
-      }
-      if (bearerTokenMatches(ingestToken, c.req.header("authorization"))) {
-        await next();
-        return;
-      }
-      return c.json({ error: "unauthorized" }, 401);
+      await next();
     });
   }
   const auth = ingestTokenAuth(ingestToken);

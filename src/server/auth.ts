@@ -16,27 +16,34 @@ export function secretMatches(expected: string | undefined, supplied: string | u
   return timingSafeEqual(suppliedDigest, expectedDigest);
 }
 
-/** 会话值格式为 `过期时间(毫秒).HMAC 十六进制`，过期时间同时决定 Cookie 生命周期。 */
+/** 过期时间写进值里并签名，客户端无法自行延长会话；Max-Age 与这里共用 SESSION_TTL_MS，Cookie 生命周期和令牌过期保持一致。 */
 export function createSessionCookieValue(password: string, now = Date.now()): string {
   const expiresAt = now + SESSION_TTL_MS;
   const signature = createHmac("sha256", password).update(`glean-session:${expiresAt}`).digest("hex");
   return `${expiresAt}.${signature}`;
 }
 
+/** 先按格式拒绝畸形值再比较签名；正好到期按已过期处理。 */
 export function verifySessionCookieValue(password: string, value: string, now = Date.now()): boolean {
   const match = /^([1-9]\d*)\.([0-9a-f]{64})$/.exec(value);
   if (!match) return false;
   const expiresRaw = match[1]!;
   const signature = match[2]!;
   const expiresAt = Number(expiresRaw);
-  // 超出安全整数范围无法可靠比较；正好到期按已过期处理。
+  // 超出安全整数范围无法可靠比较。
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) return false;
   const expected = createHmac("sha256", password).update(`glean-session:${expiresRaw}`).digest("hex");
   return timingSafeEqual(Buffer.from(signature, "utf8"), Buffer.from(expected, "utf8"));
 }
 
+/** 读取并校验会话 Cookie，供页面网关、登录页和接口中间件共用同一判定。 */
+export function hasValidSession(password: string, cookieHeader: string | null | undefined, now = Date.now()): boolean {
+  const value = readSessionCookie(cookieHeader);
+  return value !== undefined && verifySessionCookieValue(password, value, now);
+}
+
 /** 从 Cookie 头里取 glean_session；精确匹配名字，避免和相似前缀的 Cookie 混淆。 */
-export function readSessionCookie(header: string | null | undefined): string | undefined {
+function readSessionCookie(header: string | null | undefined): string | undefined {
   if (!header) return undefined;
   for (const part of header.split(";")) {
     const separator = part.indexOf("=");
@@ -49,7 +56,7 @@ export function readSessionCookie(header: string | null | undefined): string | u
 }
 
 /** 从 Authorization 头解析 Bearer 令牌；大小写不敏感，和入库鉴权保持同一格式。 */
-export function parseBearerToken(header: string | undefined): string | undefined {
+function parseBearerToken(header: string | undefined): string | undefined {
   const match = /^Bearer[ \t]+(.+)$/i.exec((header ?? "").trim());
   return match?.[1];
 }

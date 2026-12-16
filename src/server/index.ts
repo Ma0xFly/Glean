@@ -8,7 +8,7 @@ import type { ViteDevServer } from "vite";
 import { createApp } from "./app.ts";
 import { openDatabase } from "./db.ts";
 import { createModelRunner, DEFAULT_REQUEST_TIMEOUT_MS } from "./model.ts";
-import { createServerHandler, isServerPath, type WebHandler } from "./request.ts";
+import { createServerHandler, isApiPath, type WebHandler } from "./request.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 // process.loadEnvFile 而不是 --env-file：Node 22 的 --watch 收到不存在的 .env 会直接崩。
@@ -76,7 +76,8 @@ const nodeHandler = getRequestListener(createServerHandler(app, web, APP_PASSWOR
 if (vite) {
   httpServer.on("request", (req, res) => {
     const pathname = (req.url ?? "/").split("?")[0]!;
-    if (isServerPath(pathname)) {
+    // 开发模式静态路径必须走 Vite：public/ 由 Vite 提供，而 createApp 开发模式没有 staticRoot。
+    if (isApiPath(pathname) || pathname === "/login" || pathname === "/logout") {
       void nodeHandler(req, res);
       return;
     }
