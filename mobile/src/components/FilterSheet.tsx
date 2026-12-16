@@ -53,7 +53,41 @@ function FilterChip({
   );
 }
 
-/** 底部筛选弹层：主题单选，标签跟随当前主题；未选主题时按主题分组列出全部标签。 */
+function TagChipRow({
+  topic,
+  selectedTagId,
+  onToggleTag,
+  clearTag,
+}: {
+  topic: FeedTopic;
+  selectedTagId: number | null;
+  onToggleTag: (tagId: number) => void;
+  clearTag?: () => void;
+}) {
+  return (
+    <View style={styles.chipWrap}>
+      {clearTag ? (
+        <FilterChip
+          testID="filter-tag-all"
+          label="不限"
+          selected={selectedTagId === null}
+          onPress={clearTag}
+        />
+      ) : null}
+      {topic.tags.map((tag) => (
+        <FilterChip
+          key={`tag-${topic.id}-${tag.id}`}
+          testID={`filter-tag-${tag.id}`}
+          label={tag.name}
+          selected={selectedTagId === tag.id}
+          onPress={() => onToggleTag(tag.id)}
+        />
+      ))}
+    </View>
+  );
+}
+
+/** 底部筛选弹层：主题单选，标签可单独筛；未选主题时按主题分组列出全部标签。 */
 export function FilterSheet({
   visible,
   topics,
@@ -87,8 +121,7 @@ export function FilterSheet({
     }
   };
 
-  const toggleTag = (selectedTopicId: number, selectedTagId: number) => {
-    setDraftTopicId(selectedTopicId);
+  const toggleTag = (selectedTagId: number) => {
     setDraftTagId((current) => (current === selectedTagId ? null : selectedTagId));
   };
 
@@ -166,23 +199,12 @@ export function FilterSheet({
             <Text style={[styles.sectionTitle, { color: colors.muted }]}>标签</Text>
             {draftTopicId !== null ? (
               currentTopic && currentTopic.tags.length > 0 ? (
-                <View style={styles.chipWrap}>
-                  <FilterChip
-                    testID="filter-tag-all"
-                    label="不限"
-                    selected={draftTagId === null}
-                    onPress={() => setDraftTagId(null)}
-                  />
-                  {currentTopic.tags.map((tag) => (
-                    <FilterChip
-                      key={`tag-${tag.id}`}
-                      testID={`filter-tag-${tag.id}`}
-                      label={tag.name}
-                      selected={draftTagId === tag.id}
-                      onPress={() => toggleTag(currentTopic.id, tag.id)}
-                    />
-                  ))}
-                </View>
+                <TagChipRow
+                  topic={currentTopic}
+                  selectedTagId={draftTagId}
+                  onToggleTag={toggleTag}
+                  clearTag={() => setDraftTagId(null)}
+                />
               ) : (
                 <Text style={[styles.mutedText, { color: colors.muted }]}>该主题下没有标签</Text>
               )
@@ -190,17 +212,11 @@ export function FilterSheet({
               topicsWithTags.map((topic) => (
                 <View key={`group-${topic.id}`}>
                   <Text style={[styles.groupTitle, { color: colors.muted }]}>{topic.name}</Text>
-                  <View style={styles.chipWrap}>
-                    {topic.tags.map((tag) => (
-                      <FilterChip
-                        key={`all-tag-${tag.id}`}
-                        testID={`filter-tag-${tag.id}`}
-                        label={tag.name}
-                        selected={draftTagId === tag.id}
-                        onPress={() => toggleTag(topic.id, tag.id)}
-                      />
-                    ))}
-                  </View>
+                  <TagChipRow
+                    topic={topic}
+                    selectedTagId={draftTagId}
+                    onToggleTag={toggleTag}
+                  />
                 </View>
               ))
             ) : (

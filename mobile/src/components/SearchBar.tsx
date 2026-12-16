@@ -23,7 +23,7 @@ export function SearchBar({ value, onChangeText, onSubmit, onClear }: SearchBarP
         value={value}
         onChangeText={onChangeText}
         onSubmitEditing={onSubmit}
-        placeholder="搜索标题或简介"
+        placeholder="搜索标题或摘要"
         placeholderTextColor={colors.muted}
         returnKeyType="search"
         autoFocus

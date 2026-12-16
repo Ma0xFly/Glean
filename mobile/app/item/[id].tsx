@@ -26,6 +26,11 @@ import { openItemUrl } from "../../src/deeplink";
 import { markReadOptimistically } from "../../src/read-state";
 import { useTheme } from "../../src/theme";
 
+const VERDICT_LABELS: Record<FeedbackVerdict, string> = {
+  up: "👍 有用",
+  down: "👎 没用",
+};
+
 function DetailSection({ title, text }: { title: string; text: string }) {
   const { colors } = useTheme();
   return (
@@ -35,6 +40,48 @@ function DetailSection({ title, text }: { title: string; text: string }) {
         {text}
       </Text>
     </View>
+  );
+}
+
+function VerdictButton({
+  verdict,
+  active,
+  disabled,
+  onPress,
+}: {
+  verdict: FeedbackVerdict;
+  active: boolean;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  const { colors } = useTheme();
+  const label = VERDICT_LABELS[verdict];
+  return (
+    <Pressable
+      testID={`feedback-${verdict}`}
+      onPress={onPress}
+      disabled={disabled}
+      style={({ pressed }) => [
+        styles.verdictButton,
+        {
+          borderColor: active ? colors.accent : colors.line,
+          backgroundColor: active ? colors.accentSoft : colors.bg,
+          opacity: disabled ? 0.55 : pressed ? 0.8 : 1,
+        },
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: active, disabled }}
+    >
+      <Text
+        style={[
+          styles.verdictText,
+          { color: active ? colors.accent : colors.text, fontWeight: active ? "700" : "500" },
+        ]}
+      >
+        {label}
+      </Text>
+    </Pressable>
   );
 }
 
@@ -143,8 +190,6 @@ export default function ItemDetailScreen() {
   const content = item?.content?.trim();
   const transcript = item?.transcript?.trim();
   const feedback = item?.feedback ?? null;
-  const upActive = feedback?.verdict === "up";
-  const downActive = feedback?.verdict === "down";
 
   let body;
   if (loading) {
@@ -201,7 +246,7 @@ export default function ItemDetailScreen() {
               ]}
               numberOfLines={2}
             >
-              {`已反馈：${feedback.verdict === "up" ? "👍 有用" : "👎 没用"} · ${
+              {`已反馈：${VERDICT_LABELS[feedback.verdict]} · ${
                 feedback.reason ? `原因：${feedback.reason}` : "未写原因"
               }`}
             </Text>
@@ -229,59 +274,18 @@ export default function ItemDetailScreen() {
           />
 
           <View style={styles.feedbackButtons}>
-            <Pressable
-              testID="feedback-up"
+            <VerdictButton
+              verdict="up"
+              active={feedback?.verdict === "up"}
+              disabled={actionsBusy}
               onPress={() => void handleFeedback("up")}
+            />
+            <VerdictButton
+              verdict="down"
+              active={feedback?.verdict === "down"}
               disabled={actionsBusy}
-              style={({ pressed }) => [
-                styles.verdictButton,
-                {
-                  borderColor: upActive ? colors.accent : colors.line,
-                  backgroundColor: upActive ? colors.accentSoft : colors.bg,
-                  opacity: actionsBusy ? 0.55 : pressed ? 0.8 : 1,
-                },
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel="👍 有用"
-              accessibilityState={{ selected: upActive, disabled: actionsBusy }}
-            >
-              <Text
-                style={[
-                  styles.verdictText,
-                  { color: upActive ? colors.accent : colors.text, fontWeight: upActive ? "700" : "500" },
-                ]}
-              >
-                👍 有用
-              </Text>
-            </Pressable>
-            <Pressable
-              testID="feedback-down"
               onPress={() => void handleFeedback("down")}
-              disabled={actionsBusy}
-              style={({ pressed }) => [
-                styles.verdictButton,
-                {
-                  borderColor: downActive ? colors.accent : colors.line,
-                  backgroundColor: downActive ? colors.accentSoft : colors.bg,
-                  opacity: actionsBusy ? 0.55 : pressed ? 0.8 : 1,
-                },
-              ]}
-              accessibilityRole="button"
-              accessibilityLabel="👎 没用"
-              accessibilityState={{ selected: downActive, disabled: actionsBusy }}
-            >
-              <Text
-                style={[
-                  styles.verdictText,
-                  {
-                    color: downActive ? colors.accent : colors.text,
-                    fontWeight: downActive ? "700" : "500",
-                  },
-                ]}
-              >
-                👎 没用
-              </Text>
-            </Pressable>
+            />
           </View>
         </View>
 
