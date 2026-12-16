@@ -302,10 +302,12 @@ test("排序分公式、同分按发布时间和 id、未知时间按入库时�
   const lowered = await putSettings(server, { pickMinScore: 0 });
   assert.equal(lowered.status, 200);
   const published = new Date(Date.now() - 7 * DAY_MS).toISOString();
+  // 两条同分样本必须用同一个发布时间，否则两次 Date.now() 差几毫秒会让分数在 1e-10 级别不等、偶发挂断言。
+  const tiePublished = new Date(Date.now() - 15 * DAY_MS).toISOString();
   const pushed = await push(server, "bilibili", [
     item({ title: "七日前", publishedAt: published, tagIds: [tagId] }),
-    item({ title: "同分旧推", publishedAt: new Date(Date.now() - 15 * DAY_MS).toISOString(), tagIds: [tagId] }),
-    item({ title: "同分后推", publishedAt: new Date(Date.now() - 15 * DAY_MS).toISOString(), tagIds: [tagId] }),
+    item({ title: "同分旧推", publishedAt: tiePublished, tagIds: [tagId] }),
+    item({ title: "同分后推", publishedAt: tiePublished, tagIds: [tagId] }),
     item({ title: "时间未知", tagIds: [tagId] }),
   ]);
   const sevenDays = pushedId(pushed, 0);
