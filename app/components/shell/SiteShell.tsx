@@ -107,7 +107,7 @@ function topicHref(basePath: string, search: string, topicId: number | null): st
 function SidebarLink({ entry }: { entry: NavEntry }) {
   const Icon = entry.icon;
   return (
-    <NavLink to={entry.to} end={entry.end} className={({ isActive }) => navItemClass(isActive)}>
+    <NavLink to={entry.to} end={entry.end} prefetch="intent" className={({ isActive }) => navItemClass(isActive)}>
       {({ isActive }) => (
         <>
           <span className={`flex w-[20px] shrink-0 justify-center ${isActive ? "text-accent" : ""}`}>
@@ -147,6 +147,7 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
           <div className="flex flex-col gap-0.5">
             <Link
               to={topicHref(basePath, search, null)}
+              prefetch="intent"
               aria-current={allTopics ? "page" : undefined}
               className={navItemClass(allTopics)}
             >
@@ -159,6 +160,7 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
                 <Link
                   key={topic.id}
                   to={topicHref(basePath, search, topic.id)}
+                  prefetch="intent"
                   aria-current={active ? "page" : undefined}
                   className={navItemClass(active)}
                 >
@@ -209,6 +211,7 @@ function TabBar() {
               key={tab.to}
               to={tab.to}
               end={tab.end}
+              prefetch="intent"
               className={({ isActive }) =>
                 `flex flex-col items-center justify-center gap-[2px] text-[10.5px] transition-colors ${
                   isActive ? "font-semibold text-accent" : "text-ink-3 active:text-ink"

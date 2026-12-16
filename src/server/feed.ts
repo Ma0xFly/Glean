@@ -36,20 +36,19 @@ export interface FeedTag {
   keywordId: number | null;
 }
 
-/** 情报列表的一条：详情页在它之上再加正文、字幕和反馈。 */
+/**
+ * 列表卡片字段：列表接口和四个列表 loader 只返回这些，summary、采集条件、模型判断
+ * 都留在 FeedItemDetail，避免把几百 KB 的详情字段在每次翻页时重复传一遍。
+ */
 export interface FeedItem {
   id: number;
-  source: ItemSource;
-  collectionMethod: CollectionMethod;
-  searchTerm: string | null;
-  collectionConditions: Record<string, unknown> | null;
   url: string;
-  title: string;
+  source: ItemSource;
   author: string | null;
   publishedAt: string | null;
   /** 第一次进库的时间；列表按它的北京日历日分组，与原文发布时间无关。 */
   firstSeenAt: string;
-  summary: string | null;
+  title: string;
   /** 当前内容哈希对应的中文推荐理由；还没生成或内容更新后为 null。 */
   recommendation: string | null;
   /** 会不会生成推荐理由：等于「会进打分」——没被条目层淘汰，且还没初筛或初筛通过。 */
@@ -80,6 +79,10 @@ export interface LikedFeedItem extends FeedItem {
 }
 
 export interface FeedItemDetail extends FeedItem {
+  collectionMethod: CollectionMethod;
+  searchTerm: string | null;
+  collectionConditions: Record<string, unknown> | null;
+  summary: string | null;
   content: string | null;
   transcript: string | null;
   feedback: FeedFeedback | null;
@@ -117,9 +120,6 @@ export interface RejectedFeedFilter extends FeedFilter {
 
 export interface RejectedFeedItem extends FeedItem {
   rejectionReason: RejectionReason;
-  screening: ModelScreening | null;
-  judgment: ModelJudgment | null;
-  modelRejected: boolean;
   rejectionDetail: string | null;
 }
 
@@ -170,6 +170,127 @@ const ITEM_COLUMNS = `i.id, i.source, i.collection_method, i.search_term, i.coll
  */
 const LIST_ORDER_BY = `date(i.first_seen_at, '+8 hours') DESC,
   i.first_seen_at DESC, i.id DESC`;
+
+/** 列表默认一页 30 条；上限 100 防止一次手改 URL 拉回全库。 */
+export const DEFAULT_FEED_LIMIT = 30;
+export const MAX_FEED_LIMIT = 100;
+
+export interface FeedPage<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export interface FeedPageOptions {
+  limit?: number;
+  cursor?: string | null;
+}
+
+/** 游标是服务端生成的配对值，解不开就按坏参数返回 400，不能悄悄退回第一页。 */
+export class InvalidFeedCursorError extends Error {
+  constructor() {
+    super("cursor 不合法");
+    this.name = "InvalidFeedCursorError";
+  }
+}
+
+interface ListCursor {
+  kind: "list";
+  firstSeenAt: string;
+  id: number;
+}
+
+/**
+ * 精选按 (北京采集日, 排序分, 发布时间, id) 排序，游标必须保存完整元组；
+ * 只存 id 的话条目分数或门槛变化后翻页会重复或漏条。
+ */
+interface WorthCursor {
+  kind: "worth";
+  day: string;
+  score: number;
+  publishedAt: number | null;
+  id: number;
+}
+
+function encodeCursor(cursor: ListCursor | WorthCursor): string {
+  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
+}
+
+function decodeCursor(raw: string): ListCursor | WorthCursor | null {
+  if (raw.length === 0 || raw.length > 1024 || !/^[A-Za-z0-9_-]+$/.test(raw)) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as unknown;
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const value = parsed as Record<string, unknown>;
+  if (value.kind === "list") {
+    if (typeof value.firstSeenAt !== "string" || value.firstSeenAt === "") return null;
+    if (typeof value.id !== "number" || !Number.isInteger(value.id) || value.id <= 0) return null;
+    return { kind: "list", firstSeenAt: value.firstSeenAt, id: value.id };
+  }
+  if (value.kind === "worth") {
+    if (typeof value.day !== "string") return null;
+    if (typeof value.score !== "number" || !Number.isFinite(value.score)) return null;
+    if (
+      value.publishedAt !== null &&
+      (typeof value.publishedAt !== "number" || !Number.isFinite(value.publishedAt))
+    ) {
+      return null;
+    }
+    if (typeof value.id !== "number" || !Number.isInteger(value.id) || value.id <= 0) return null;
+    return {
+      kind: "worth",
+      day: value.day,
+      score: value.score,
+      publishedAt: value.publishedAt as number | null,
+      id: value.id,
+    };
+  }
+  return null;
+}
+
+function parseListCursor(raw: string | null | undefined): ListCursor | null {
+  if (raw === null || raw === undefined) return null;
+  const cursor = decodeCursor(raw);
+  if (!cursor || cursor.kind !== "list") throw new InvalidFeedCursorError();
+  return cursor;
+}
+
+function parseWorthCursor(raw: string | null | undefined): WorthCursor | null {
+  if (raw === null || raw === undefined) return null;
+  const cursor = decodeCursor(raw);
+  if (!cursor || cursor.kind !== "worth") throw new InvalidFeedCursorError();
+  return cursor;
+}
+
+/** 与 LIST_ORDER_BY 同序：日期是 first_seen_at 的单调函数，按 (first_seen_at, id) 继续即不重不漏。 */
+function pushListCursorClause(
+  clauses: string[],
+  params: (string | number)[],
+  cursor: ListCursor | null,
+): void {
+  if (!cursor) return;
+  clauses.push("(i.first_seen_at < ? OR (i.first_seen_at = ? AND i.id < ?))");
+  params.push(cursor.firstSeenAt, cursor.firstSeenAt, cursor.id);
+}
+
+function listCursorFor(item: FeedItem): string {
+  return encodeCursor({ kind: "list", firstSeenAt: item.firstSeenAt, id: item.id });
+}
+
+/** 情报、稍后读和落选共用同一游标：先做完 JS 侧过滤再截页，末页 nextCursor 才准确。 */
+function sliceListPage<Item extends FeedItem>(matching: readonly Item[], limit: number): FeedPage<Item> {
+  const items = matching.slice(0, limit);
+  const last = items.at(-1);
+  return { items, nextCursor: matching.length > limit && last ? listCursorFor(last) : null };
+}
+
+function pageLimit(options: FeedPageOptions): number {
+  const raw = options.limit ?? DEFAULT_FEED_LIMIT;
+  return Math.min(MAX_FEED_LIMIT, Math.max(1, Math.trunc(raw)));
+}
 
 /** 归属主题是否命中筛选；没有归属时不命中任何具体主题。 */
 function matchesTopic(topic: { id: number } | null | undefined, topicId: number | null): boolean {
@@ -227,19 +348,28 @@ function feedItemFromContext(row: FeedRow, context: FeedRowContext): FeedItem {
  * 模型落选在读取后按当前设置判断，不在 SQL 里重复一份判定逻辑。
  * 先按北京采集日期倒序分组，组内按采集时间倒序，新采的排最前；同一时刻用 id 倒序稳定排序。
  */
-export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
+export function readFeed(
+  db: DatabaseSync,
+  filter: FeedFilter,
+  options: FeedPageOptions = {},
+): FeedPage<FeedItem> {
+  const limit = pageLimit(options);
+  const cursor = parseListCursor(options.cursor);
   const clauses = [
     "i.rejection_reason IS NULL",
     "NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id)",
   ];
   const params: (string | number)[] = [];
   pushFilterClauses(clauses, params, filter);
+  pushListCursorClause(clauses, params, cursor);
 
   const { rows, context } = selectFeedRows<FeedRow>(db, clauses, params);
-  return rows
+  // 模型落选和主题归属在读取后判定；先过滤再截页，避免被过滤掉的条目占掉一页名额。
+  const matching = rows
     .filter((row) => !(context.verdicts.get(row.id)?.modelRejected ?? false))
     .filter((row) => matchesTopic(context.topics.get(row.id), filter.topicId))
     .map((row) => feedItemFromContext(row, context));
+  return sliceListPage(matching, limit);
 }
 
 /** 北京日历日键（UTC+8，无夏令时）；与 SQLite date(first_seen_at, '+8 hours') 同一口径。 */
@@ -249,23 +379,38 @@ function beijingDayKey(iso: string): string {
   return new Date(timestamp + 8 * 3_600_000).toISOString().slice(0, 10);
 }
 
+function publishedTimestamp(iso: string | null): number | null {
+  if (!iso) return null;
+  const timestamp = Date.parse(iso);
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
+function worthCursorFor(item: FeedItem): WorthCursor {
+  return {
+    kind: "worth",
+    day: beijingDayKey(item.firstSeenAt),
+    // 没有打分的条目按 0 参与排序，排在所有正分条目后面；和改动前 score=0 的顺序一致。
+    score: item.score ?? 0,
+    publishedAt: publishedTimestamp(item.publishedAt),
+    id: item.id,
+  };
+}
+
 /** 采集日期倒序 → 组内排序分降序 → 发布时间倒序（未知最后）→ id 倒序。 */
-function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
+function compareWorthKeys(a: WorthCursor, b: WorthCursor): number {
   // 同一采集日必须连续，前端才能直接按天切段；日期相同才轮到组内排序。
-  const aDay = beijingDayKey(a.firstSeenAt);
-  const bDay = beijingDayKey(b.firstSeenAt);
-  if (aDay !== bDay) return aDay < bDay ? 1 : -1;
-  // 没有打分的条目按 0 参与排序，排在所有正分条目后面；和改动前 score=0 的顺序一致。
-  const aScore = a.score ?? 0;
-  const bScore = b.score ?? 0;
-  if (bScore !== aScore) return bScore - aScore;
-  const aTime = a.publishedAt ? Date.parse(a.publishedAt) : Number.NaN;
-  const bTime = b.publishedAt ? Date.parse(b.publishedAt) : Number.NaN;
-  const aKnown = Number.isFinite(aTime);
-  const bKnown = Number.isFinite(bTime);
-  if (aKnown !== bKnown) return aKnown ? -1 : 1;
-  if (aKnown && bKnown && bTime !== aTime) return bTime - aTime;
+  if (a.day !== b.day) return a.day < b.day ? 1 : -1;
+  if (b.score !== a.score) return b.score - a.score;
+  if (a.publishedAt !== b.publishedAt) {
+    if (a.publishedAt === null) return 1;
+    if (b.publishedAt === null) return -1;
+    return b.publishedAt - a.publishedAt;
+  }
   return b.id - a.id;
+}
+
+function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
+  return compareWorthKeys(worthCursorFor(a), worthCursorFor(b));
 }
 
 /**
@@ -276,15 +421,20 @@ function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
 export function readSavedFeed(
   db: DatabaseSync,
   filter: FeedFilter = { topicId: null, tagId: null },
-): FeedItem[] {
+  options: FeedPageOptions = {},
+): FeedPage<FeedItem> {
+  const limit = pageLimit(options);
+  const cursor = parseListCursor(options.cursor);
   const clauses = ["EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id)"];
   const params: (string | number)[] = [];
   pushFilterClauses(clauses, params, filter);
+  pushListCursorClause(clauses, params, cursor);
 
   const { rows, context } = selectFeedRows<FeedRow>(db, clauses, params);
-  return rows
+  const matching = rows
     .filter((row) => matchesTopic(context.topics.get(row.id), filter.topicId))
     .map((row) => feedItemFromContext(row, context));
+  return sliceListPage(matching, limit);
 }
 
 /**
@@ -293,7 +443,13 @@ export function readSavedFeed(
  * 先按北京采集日期倒序分组，组内按排序分降序；没有打分的 👍 条目 score 为 null、按 0 排在后面。
  * 反馈随条目一起返回，页面无需再查详情。
  */
-export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedItem[] {
+export function readWorthFeed(
+  db: DatabaseSync,
+  filter: FeedFilter,
+  options: FeedPageOptions = {},
+): FeedPage<LikedFeedItem> {
+  const limit = pageLimit(options);
+  const cursor = parseWorthCursor(options.cursor);
   const settings = readModelSettings(db);
   const clauses = ["i.rejection_reason IS NULL"];
   const params: (string | number)[] = [];
@@ -330,14 +486,31 @@ export function readWorthFeed(db: DatabaseSync, filter: FeedFilter): LikedFeedIt
           : null,
     });
   }
-  return items.sort(compareWorth);
+  const sorted = items.sort(compareWorth);
+  // 游标按排序元组比较而不是按 id 找位置：条目在翻页间隔里被反馈移出或分数变化也不会错位。
+  const remaining = cursor
+    ? sorted.filter((item) => compareWorthKeys(worthCursorFor(item), cursor) > 0)
+    : sorted;
+  const page = remaining.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    items: page,
+    nextCursor:
+      remaining.length > limit && last ? encodeCursor(worthCursorFor(last)) : null,
+  };
 }
 
 /**
  * 落选列表：带 rejection_reason 的条目，加上模型未达标且没有 👍 的条目。
  * 排序和情报一致；原因、信源、主题、标签都是可选收窄条件，互不覆盖。
  */
-export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): RejectedFeedItem[] {
+export function readRejectedFeed(
+  db: DatabaseSync,
+  filter: RejectedFeedFilter,
+  options: FeedPageOptions = {},
+): FeedPage<RejectedFeedItem> {
+  const limit = pageLimit(options);
+  const cursor = parseListCursor(options.cursor);
   const noUpFeedback = "NOT EXISTS (SELECT 1 FROM feedback f WHERE f.item_id = i.id AND f.verdict = 'up')";
   // 模型落选不写 items.rejection_reason，所以候选集既要包含已写原因的条目，
   // 也要包含「没有 👍、可能被模型判为未达标」的条目；模型部分在读取后统一判定。
@@ -360,6 +533,7 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
     params.push(filter.source);
   }
   pushFilterClauses(clauses, params, filter);
+  pushListCursorClause(clauses, params, cursor);
 
   const { rows, context } = selectFeedRows<RejectedRow>(db, clauses, params);
   const items: RejectedFeedItem[] = [];
@@ -373,14 +547,11 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
     items.push({
       ...feedItemFromContext(row, context),
       rejectionReason,
-      screening: verdict?.screening ?? null,
-      judgment: verdict?.judgment ?? null,
-      modelRejected,
       // 有明确写入的原因时，屏蔽、超出范围、点过 👎 的中文优先于模型原因。
       rejectionDetail: storedRejectionDetail(row.rejection_reason) ?? verdict?.rejectionDetail ?? null,
     });
   }
-  return items;
+  return sliceListPage(items, limit);
 }
 
 /** LIKE 把 % 和 _ 当通配符；连反斜杠一起转义，用户输入才能按字面匹配。 */
@@ -431,6 +602,10 @@ export function readItemDetail(db: DatabaseSync, id: number): FeedItemDetail | n
       readRecommendations(db, [id]).get(id) ?? null,
       isRecommendable(row, verdict),
     ),
+    collectionMethod: row.collection_method,
+    searchTerm: row.search_term,
+    collectionConditions: parseJsonObject(row.collection_conditions),
+    summary: row.summary,
     content: row.content,
     transcript: row.transcript,
     feedback: feedback
@@ -638,16 +813,12 @@ function toFeedItem(
 ): FeedItem {
   return {
     id: row.id,
-    source: row.source,
-    collectionMethod: row.collection_method,
-    searchTerm: row.search_term,
-    collectionConditions: parseJsonObject(row.collection_conditions),
     url: row.url,
-    title: row.title,
+    source: row.source,
     author: row.author,
     publishedAt: row.published_at,
     firstSeenAt: row.first_seen_at,
-    summary: row.summary,
+    title: row.title,
     recommendation,
     recommendable,
     engagement: parseJsonObject(row.engagement),
@@ -688,6 +859,14 @@ export function parseEnumParam<T extends string>(
   return (allowed as readonly string[]).includes(value) ? { ok: true, value: value as T } : { ok: false };
 }
 
+function parseFeedLimit(raw: string | undefined): { ok: true; value: number } | { ok: false } {
+  if (raw === undefined) return { ok: true, value: DEFAULT_FEED_LIMIT };
+  if (!/^\d+$/.test(raw)) return { ok: false };
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_FEED_LIMIT) return { ok: false };
+  return { ok: true, value };
+}
+
 /** 登记信息流的读取接口；页面 loader 直接调用同一组 read 函数，不绕 HTTP。 */
 export function registerFeedRoutes(app: Hono, db: DatabaseSync): void {
   app.get("/api/feed", (c) => {
@@ -701,31 +880,41 @@ export function registerFeedRoutes(app: Hono, db: DatabaseSync): void {
     if (!topicId.ok || !tagId.ok) {
       return c.json({ error: "invalid_query", message: "topicId 和 tagId 必须是正整数" }, 400);
     }
+    const limit = parseFeedLimit(c.req.query("limit"));
+    if (!limit.ok) {
+      return c.json({ error: "invalid_query", message: "limit 必须是 1 到 100 的整数" }, 400);
+    }
     // 搜索词和页面 loader 用同一份归一化：去空白、超长截断，空串等于不筛。
     const q = normalizeSearchQuery(c.req.query("q"));
     const filter = { topicId: topicId.value, tagId: tagId.value, q };
+    const page = { limit: limit.value, cursor: c.req.query("cursor") ?? null };
 
-    if (view === "rejected") {
-      // 原因和信源只对落选列表有意义；情报、精选和稍后读收到这些参数直接忽略。
-      const reason = parseEnumParam(c.req.query("reason"), REJECTION_REASONS);
-      const source = parseEnumParam(c.req.query("source"), ITEM_SOURCES);
-      if (!reason.ok || !source.ok) {
-        return c.json({ error: "invalid_query", message: "reason 或 source 的取值不合法" }, 400);
+    try {
+      if (view === "rejected") {
+        // 原因和信源只对落选列表有意义；情报、精选和稍后读收到这些参数直接忽略。
+        const reason = parseEnumParam(c.req.query("reason"), REJECTION_REASONS);
+        const source = parseEnumParam(c.req.query("source"), ITEM_SOURCES);
+        if (!reason.ok || !source.ok) {
+          return c.json({ error: "invalid_query", message: "reason 或 source 的取值不合法" }, 400);
+        }
+        const result = readRejectedFeed(db, { ...filter, reason: reason.value, source: source.value }, page);
+        return c.json({ ...result, topics: readFeedTopics(db) });
       }
-      return c.json({
-        items: readRejectedFeed(db, { ...filter, reason: reason.value, source: source.value }),
-        topics: readFeedTopics(db),
-      });
-    }
 
-    if (view === "saved") {
-      return c.json({ items: readSavedFeed(db, filter), topics: readFeedTopics(db) });
-    }
+      if (view === "saved") {
+        const result = readSavedFeed(db, filter, page);
+        return c.json({ ...result, topics: readFeedTopics(db) });
+      }
 
-    return c.json({
-      items: view === "liked" ? readWorthFeed(db, filter) : readFeed(db, filter),
-      topics: readFeedTopics(db),
-    });
+      const result =
+        view === "liked" ? readWorthFeed(db, filter, page) : readFeed(db, filter, page);
+      return c.json({ ...result, topics: readFeedTopics(db) });
+    } catch (error) {
+      if (error instanceof InvalidFeedCursorError) {
+        return c.json({ error: "invalid_query", message: "cursor 不合法" }, 400);
+      }
+      throw error;
+    }
   });
 
   app.get("/api/items/:id", (c) => {

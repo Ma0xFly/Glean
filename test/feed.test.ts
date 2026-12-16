@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { setFirstSeenAt, startTestServer, type TestServer } from "./helpers.ts";
+import { seedJudgment, seedScreening, setFirstSeenAt, startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "feed-test-token";
 const DAY_MS = 86_400_000;
@@ -73,34 +73,54 @@ interface FeedTagPayload {
 
 interface FeedItemPayload {
   id: number;
-  source: string;
-  collectionMethod: string;
-  searchTerm: string | null;
-  collectionConditions: Record<string, unknown> | null;
   url: string;
-  title: string;
+  source: string;
   author: string | null;
   publishedAt: string | null;
   firstSeenAt: string;
-  summary: string | null;
+  title: string;
+  recommendation: string | null;
+  recommendable: boolean;
   engagement: Record<string, unknown> | null;
-  bookmarked: boolean;
   tags: FeedTagPayload[];
   topicId: number | null;
   topicName: string | null;
   score: number | null;
+  bookmarked: boolean;
+  read: boolean;
 }
 
 interface FeedPayload {
   items: FeedItemPayload[];
   topics: { id: number; name: string; tags: { id: number; name: string }[] }[];
+  nextCursor: string | null;
+}
+
+interface LikedFeedPayload {
+  items: (FeedItemPayload & { feedback: { verdict: string; reason: string | null; createdAt: string } | null })[];
+  nextCursor: string | null;
+}
+
+interface RejectedFeedPayload {
+  items: (FeedItemPayload & { rejectionReason: string; rejectionDetail: string | null })[];
+  nextCursor: string | null;
 }
 
 interface ItemDetailPayload {
   item: FeedItemPayload & {
+    collectionMethod: string;
+    searchTerm: string | null;
+    collectionConditions: Record<string, unknown> | null;
+    summary: string | null;
     content: string | null;
     transcript: string | null;
     feedback: { verdict: "up" | "down"; reason: string | null; createdAt: string } | null;
+    rejectionReason: string | null;
+    rejectionDetail: string | null;
+    screening: { isAd: number } | null;
+    judgment: unknown;
+    modelRejected: boolean;
+    threshold: unknown;
   };
 }
 
@@ -154,14 +174,17 @@ test("/api/feed 返回全部情报，同一采集日内按采集时间从新到�
   const newest = feed.body.items.find((entry) => entry.title === "最新");
   assert.ok(newest);
   assert.equal(newest.source, "bilibili");
-  assert.equal(newest.collectionMethod, "keyword");
-  assert.equal(newest.searchTerm, "herdr");
-  assert.deepEqual(newest.collectionConditions, { order: "favorite", windowDays: 7 });
   assert.equal(newest.url, newestUrl);
   assert.equal(newest.author, "作者甲");
   assert.equal(newest.publishedAt, newestPublishedExpected);
   assert.ok(Number.isFinite(Date.parse(newest.firstSeenAt)), "列表接口返回 firstSeenAt");
-  assert.equal(newest.summary, "最新简介");
+  assert.equal(newest.recommendation, null);
+  assert.equal(newest.recommendable, true);
+  assert.equal(newest.read, false);
+  assert.equal("summary" in newest, false, "列表不再返回简介");
+  assert.equal("collectionMethod" in newest, false, "列表不再返回采集方式");
+  assert.equal("searchTerm" in newest, false, "列表不再返回搜索词");
+  assert.equal("collectionConditions" in newest, false, "列表不再返回采集条件");
   assert.equal(newest.score, null, "还没有打分的条目 score 为 null");
   assert.equal(newest.bookmarked, false, "新条目默认未收藏");
   assert.deepEqual(newest.engagement, { views: 12000, likes: 340, favorites: 56, comments: 7 });
@@ -480,6 +503,10 @@ test("/api/items/:id 返回详情，未知编号返回 404", async (t) => {
   assert.equal(detail.body.item.title, "详情标题");
   assert.equal(detail.body.item.url, "https://example.com/detail");
   assert.ok(Number.isFinite(Date.parse(detail.body.item.firstSeenAt)), "详情接口返回 firstSeenAt");
+  assert.equal(detail.body.item.collectionMethod, "keyword");
+  assert.equal(detail.body.item.searchTerm, "搜索词");
+  assert.deepEqual(detail.body.item.collectionConditions, { order: "like" });
+  assert.equal(detail.body.item.summary, "简介");
   assert.equal(detail.body.item.transcript, "字幕内容");
   assert.equal(detail.body.item.content, "全文内容");
   assert.deepEqual(detail.body.item.engagement, { views: 100, likes: 9 });
@@ -487,6 +514,12 @@ test("/api/items/:id 返回详情，未知编号返回 404", async (t) => {
     { id: tag, name: "标签", topicId: topic, topicName: "主题", keywordId: null },
   ]);
   assert.equal(detail.body.item.feedback, null);
+  assert.equal(detail.body.item.rejectionReason, null);
+  assert.equal(detail.body.item.rejectionDetail, null);
+  assert.equal(detail.body.item.screening, null);
+  assert.equal(detail.body.item.judgment, null);
+  assert.equal(detail.body.item.modelRejected, false);
+  assert.ok(detail.body.item.threshold);
 
   const missing = await requestJson<{ error: string }>(`${server.baseUrl}/api/items/999999`);
   assert.equal(missing.status, 404);
@@ -495,4 +528,319 @@ test("/api/items/:id 返回详情，未知编号返回 404", async (t) => {
   const malformed = await requestJson<{ error: string }>(`${server.baseUrl}/api/items/not-a-number`);
   assert.equal(malformed.status, 404);
   assert.ok(malformed.body.error);
+});
+
+async function paginateFeed(
+  server: TestServer,
+  params: Record<string, string>,
+  limit: number,
+): Promise<{
+  items: FeedItemPayload[];
+  pages: number;
+  firstNextCursor: string | null;
+}> {
+  const items: FeedItemPayload[] = [];
+  let cursor: string | null = null;
+  let pages = 0;
+  let firstNextCursor: string | null = null;
+  do {
+    const query = new URLSearchParams({ ...params, limit: String(limit) });
+    if (cursor !== null) query.set("cursor", cursor);
+    const page = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?${query.toString()}`);
+    assert.equal(page.status, 200, JSON.stringify(page.body));
+    if (pages === 0) firstNextCursor = page.body.nextCursor;
+    items.push(...page.body.items);
+    cursor = page.body.nextCursor;
+    pages += 1;
+    assert.ok(pages < 100, "分页没有在合理页数内结束");
+  } while (cursor !== null);
+  return { items, pages, firstNextCursor };
+}
+
+test("/api/feed 的 limit 和 cursor 非法返回 400，边界值可用", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  for (const query of [
+    "limit=0",
+    "limit=101",
+    "limit=-1",
+    "limit=1.5",
+    "limit=abc",
+    "limit=",
+    "cursor=",
+    "cursor=not-a-cursor",
+    "cursor=Zm9v",
+  ]) {
+    const response = await requestJson<{ error: string }>(`${server.baseUrl}/api/feed?${query}`);
+    assert.equal(response.status, 400, query);
+    assert.equal(response.body.error, "invalid_query");
+  }
+
+  const min = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?limit=1`);
+  assert.equal(min.status, 200);
+  assert.deepEqual(min.body.items, []);
+  assert.equal(min.body.nextCursor, null);
+
+  const max = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?limit=100`);
+  assert.equal(max.status, 200);
+  assert.equal(max.body.nextCursor, null);
+});
+
+test("/api/feed 游标分页跨页不重不漏，fresh 支持 topicId/tagId/q 且末页 nextCursor 为 null", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topic = await createTopic(server, "分页主题");
+  const tag = await createTag(server, topic, "分页标签");
+  const count = 17;
+  const pushed = await push(
+    server,
+    "bilibili",
+    Array.from({ length: count }, (_, index) =>
+      item({
+        title: index % 2 === 0 ? `分页 关键词 ${index}` : `分页 普通 ${index}`,
+        publishedAt: daysAgoIso((index % 5) + 1),
+        tagIds: [tag],
+      }),
+    ),
+  );
+  assert.equal(pushed.status, 200);
+  const ids = pushed.body.results.map((entry) => entry.id!);
+  // 每两个条目共享一个采集时刻，验证同刻靠 id 倒序时跨页也不重复。
+  setFirstSeenAt(
+    server,
+    ids.map((id, index) => ({
+      id,
+      firstSeenAt: new Date(Date.UTC(2026, 11, 13, 16, 0, 0) + Math.floor(index / 2) * 3_600_000).toISOString(),
+    })),
+  );
+
+  const full = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?limit=100`);
+  assert.equal(full.status, 200);
+  assert.equal(full.body.items.length, count);
+  assert.equal(full.body.nextCursor, null);
+
+  const paged = await paginateFeed(server, {}, 5);
+  assert.ok(paged.pages > 1);
+  assert.ok(paged.firstNextCursor);
+  assert.deepEqual(paged.items.map((entry) => entry.id), full.body.items.map((entry) => entry.id));
+  assert.equal(new Set(paged.items.map((entry) => entry.id)).size, count);
+
+  const filter = { topicId: String(topic), tagId: String(tag), q: "关键词" };
+  const filteredFull = await requestJson<FeedPayload>(
+    `${server.baseUrl}/api/feed?${new URLSearchParams({ ...filter, limit: "100" })}`,
+  );
+  assert.equal(filteredFull.status, 200);
+  assert.equal(filteredFull.body.items.length, 9);
+  const filteredPaged = await paginateFeed(server, filter, 2);
+  assert.ok(filteredPaged.pages > 1);
+  assert.ok(filteredPaged.firstNextCursor);
+  assert.deepEqual(
+    filteredPaged.items.map((entry) => entry.id),
+    filteredFull.body.items.map((entry) => entry.id),
+  );
+});
+
+test("/api/feed liked 游标分页遵循精选排序；rejected 与 saved 共用列表游标", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const settings = await requestJson<Record<string, unknown>>(`${server.baseUrl}/api/admin/model-settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scoreWeight: 1, freshnessWeight: 0, pickMinScore: 50 }),
+  });
+  assert.equal(settings.status, 200);
+  const topic = await createTopic(server, "精选分页主题");
+  const tag = await createTag(server, topic, "精选分页标签");
+  const count = 12;
+  const pushed = await push(
+    server,
+    "bilibili",
+    Array.from({ length: count }, (_, index) =>
+      item({
+        title: `精选 关键词 ${index}`,
+        tagIds: [tag],
+        publishedAt:
+          index % 4 === 0 ? null : new Date(Date.UTC(2026, 11, 1 + (index % 3), 0, 0, 0)).toISOString(),
+      }),
+    ),
+  );
+  assert.equal(pushed.status, 200);
+  const ids = pushed.body.results.map((entry) => entry.id!);
+  for (const [index, id] of ids.entries()) {
+    seedScreening(server, id, { topicId: topic });
+    seedJudgment(server, id, topic, index % 3 === 0 ? { fit: 2, actionable: 1 } : { fit: 3, actionable: 3 });
+  }
+  setFirstSeenAt(
+    server,
+    ids.map((id, index) => ({
+      id,
+      firstSeenAt:
+        index < 2
+          ? "2026-12-13T15:30:00.000Z"
+          : new Date(Date.UTC(2026, 11, 13, 16, 0, 0) + Math.floor((index - 2) / 2) * 3_600_000).toISOString(),
+    })),
+  );
+
+  const likedFull = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?view=liked&limit=100`);
+  assert.equal(likedFull.status, 200);
+  assert.equal(likedFull.body.items.length, count);
+  const likedPaged = await paginateFeed(server, { view: "liked" }, 4);
+  assert.ok(likedPaged.pages > 1);
+  assert.ok(likedPaged.firstNextCursor);
+  assert.deepEqual(
+    likedPaged.items.map((entry) => entry.id),
+    likedFull.body.items.map((entry) => entry.id),
+  );
+
+  const filter = { view: "liked", topicId: String(topic), tagId: String(tag), q: "关键词" };
+  const filteredFull = await requestJson<FeedPayload>(
+    `${server.baseUrl}/api/feed?${new URLSearchParams({ ...filter, limit: "100" })}`,
+  );
+  const filteredPaged = await paginateFeed(server, filter, 3);
+  assert.ok(filteredPaged.pages > 1);
+  assert.deepEqual(
+    filteredPaged.items.map((entry) => entry.id),
+    filteredFull.body.items.map((entry) => entry.id),
+  );
+
+  // 精选游标不能拿给列表排序使用，解出来类型不匹配按非法游标处理。
+  const wrongKind = await requestJson<{ error: string }>(
+    `${server.baseUrl}/api/feed?view=fresh&cursor=${encodeURIComponent(likedPaged.firstNextCursor!)}`,
+  );
+  assert.equal(wrongKind.status, 400);
+
+  const extra = await push(
+    server,
+    "x",
+    Array.from({ length: 5 }, (_, index) => item({ title: `落选分页 ${index}` })),
+  );
+  assert.equal(extra.status, 200);
+  const extraIds = extra.body.results.map((entry) => entry.id!);
+  for (const id of extraIds) {
+    const response = await fetch(`${server.baseUrl}/api/items/${id}/feedback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ verdict: "down" }),
+    });
+    assert.equal(response.status, 200);
+  }
+  const rejectedFull = await requestJson<FeedPayload>(
+    `${server.baseUrl}/api/feed?view=rejected&reason=disliked&limit=100`,
+  );
+  assert.equal(rejectedFull.status, 200);
+  assert.equal(rejectedFull.body.items.length, 5);
+  const rejectedPaged = await paginateFeed(server, { view: "rejected", reason: "disliked" }, 2);
+  assert.ok(rejectedPaged.pages > 1);
+  assert.deepEqual(
+    rejectedPaged.items.map((entry) => entry.id),
+    rejectedFull.body.items.map((entry) => entry.id),
+  );
+
+  for (const id of extraIds) {
+    const response = await fetch(`${server.baseUrl}/api/items/${id}/bookmark`, { method: "POST" });
+    assert.equal(response.status, 200);
+  }
+  const savedFull = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?view=saved&limit=100`);
+  assert.equal(savedFull.status, 200);
+  assert.equal(savedFull.body.items.length, 5);
+  const savedPaged = await paginateFeed(server, { view: "saved" }, 2);
+  assert.ok(savedPaged.pages > 1);
+  assert.deepEqual(
+    savedPaged.items.map((entry) => entry.id),
+    savedFull.body.items.map((entry) => entry.id),
+  );
+});
+
+test("/api/feed 列表 DTO 裁剪字段：精选带 feedback、落选带原因，详情保持全量", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const topic = await createTopic(server, "裁剪主题");
+  const pushed = await push(
+    server,
+    "bilibili",
+    ["情报", "精选", "落选"].map((label) =>
+      item({
+        title: `列表字段裁剪 ${label}`,
+        summary: "列表不返回的简介",
+        content: "详情正文",
+        transcript: "详情字幕",
+        searchTerm: "裁剪搜索词",
+        collectionConditions: { order: "favorite", windowDays: 7 },
+      }),
+    ),
+  );
+  assert.equal(pushed.status, 200);
+  const [freshId, likedId, rejectedId] = pushed.body.results.map((entry) => entry.id!);
+  assert.ok(freshId && likedId && rejectedId);
+
+  const up = await fetch(`${server.baseUrl}/api/items/${likedId}/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verdict: "up" }),
+  });
+  assert.equal(up.status, 200);
+  seedScreening(server, rejectedId, { topicId: topic, isAd: 0.9 });
+  seedJudgment(server, rejectedId, topic, { fit: 0, actionable: 0 });
+
+  const cardKeys = [
+    "author",
+    "bookmarked",
+    "engagement",
+    "firstSeenAt",
+    "id",
+    "publishedAt",
+    "read",
+    "recommendable",
+    "recommendation",
+    "score",
+    "source",
+    "tags",
+    "title",
+    "topicId",
+    "topicName",
+    "url",
+  ].sort();
+
+  const fresh = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`);
+  const freshItem = fresh.body.items.find((entry) => entry.id === freshId);
+  assert.ok(freshItem);
+  assert.deepEqual(Object.keys(freshItem).sort(), cardKeys);
+
+  const liked = await requestJson<LikedFeedPayload>(`${server.baseUrl}/api/feed?view=liked`);
+  const likedItem = liked.body.items.find((entry) => entry.id === likedId);
+  assert.ok(likedItem);
+  assert.deepEqual(Object.keys(likedItem).sort(), [...cardKeys, "feedback"].sort());
+  assert.equal(likedItem.feedback?.verdict, "up");
+
+  const rejected = await requestJson<RejectedFeedPayload>(
+    `${server.baseUrl}/api/feed?view=rejected&reason=below_threshold`,
+  );
+  const rejectedItem = rejected.body.items.find((entry) => entry.id === rejectedId);
+  assert.ok(rejectedItem);
+  assert.deepEqual(
+    Object.keys(rejectedItem).sort(),
+    [...cardKeys, "rejectionDetail", "rejectionReason"].sort(),
+  );
+  assert.equal(rejectedItem.rejectionReason, "below_threshold");
+  assert.ok(rejectedItem.rejectionDetail);
+  for (const removed of ["summary", "screening", "judgment", "modelRejected", "collectionConditions", "searchTerm", "collectionMethod"]) {
+    assert.equal(removed in rejectedItem, false, `列表不应返回 ${removed}`);
+  }
+
+  const detail = await requestJson<ItemDetailPayload>(`${server.baseUrl}/api/items/${rejectedId}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.item.summary, "列表不返回的简介");
+  assert.equal(detail.body.item.content, "详情正文");
+  assert.equal(detail.body.item.transcript, "详情字幕");
+  assert.equal(detail.body.item.searchTerm, "裁剪搜索词");
+  assert.deepEqual(detail.body.item.collectionConditions, { order: "favorite", windowDays: 7 });
+  assert.equal(typeof detail.body.item.collectionMethod, "string");
+  assert.equal(detail.body.item.screening?.isAd, 0.9);
+  assert.ok("judgment" in detail.body.item);
+  assert.equal(detail.body.item.modelRejected, true);
+  assert.ok("threshold" in detail.body.item);
 });

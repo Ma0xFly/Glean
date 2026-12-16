@@ -3,7 +3,7 @@ import { data, Link, redirect, useLoaderData } from "react-router";
 import { getDatabase } from "../../src/server/database.ts";
 import { readSavedFeed } from "../../src/server/feed.ts";
 import { saveItemFormSubmission } from "../../src/server/item-actions.ts";
-import { DayList, TopicBadge } from "../components/feed/Feed";
+import { DayList, LoadMoreButton, TopicBadge, usePagedFeed } from "../components/feed/Feed";
 import { FeedbackForm } from "../components/feed/FeedbackForm";
 import { PhoneBar } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
@@ -16,7 +16,8 @@ export const meta: MetaFunction = () => [
 ];
 
 export async function loader() {
-  return { items: readSavedFeed(getDatabase()) };
+  const page = readSavedFeed(getDatabase());
+  return { items: page.items, nextCursor: page.nextCursor };
 }
 
 /** 收藏和反馈都提交到本页：收藏后条目留下或消失，反馈不改变收藏状态。 */
@@ -30,7 +31,12 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function Saved() {
-  const { items } = useLoaderData<typeof loader>();
+  const { items: initialItems, nextCursor: initialNextCursor } = useLoaderData<typeof loader>();
+  const { items, nextCursor, loadingMore, loadMoreError, loadMore, handleFeedback } = usePagedFeed({
+    items: initialItems,
+    nextCursor: initialNextCursor,
+    query: { view: "saved" },
+  });
 
   return (
     <div className="pb-6">
@@ -58,7 +64,7 @@ export default function Saved() {
         <span className="num text-[12px] text-ink-4">{items.length} 条</span>
       </div>
 
-      {items.length === 0 ? (
+      {items.length === 0 && nextCursor === null ? (
         <div className="mt-1 lg:card">
           <EmptyState
             title="还没有收藏"
@@ -72,11 +78,24 @@ export default function Saved() {
           </EmptyState>
         </div>
       ) : (
-        <DayList
-          items={items}
-          badge={(item) => <TopicBadge topicName={item.topicName} />}
-          footer={(item) => <FeedbackForm itemId={item.id} />}
-        />
+        <>
+          <DayList
+            items={items}
+            badge={(item) => <TopicBadge topicName={item.topicName} />}
+            footer={(item) => (
+              <FeedbackForm
+                itemId={item.id}
+                onSubmitted={(verdict) => handleFeedback(item, verdict)}
+              />
+            )}
+          />
+          <LoadMoreButton
+            nextCursor={nextCursor}
+            loading={loadingMore}
+            error={loadMoreError}
+            onLoadMore={() => void loadMore()}
+          />
+        </>
       )}
     </div>
   );

@@ -9,9 +9,11 @@ import {
   DayList,
   FeedFilterSheet,
   FeedFilters,
+  LoadMoreButton,
   SearchForm,
   feedEmptyTitle,
   feedHref,
+  usePagedFeed,
 } from "../components/feed/Feed";
 import { FeedbackForm } from "../components/feed/FeedbackForm";
 import { FilterBarButton, PhoneBar, SearchBarButton } from "../components/shell/SiteShell";
@@ -38,11 +40,13 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const tagId = optionalId(url.searchParams.get("tagId"));
   const q = normalizeSearchQuery(url.searchParams.get("q"));
   const db = getDatabase();
+  const page = readFeed(db, { topicId, tagId, q });
   return {
     topicId,
     tagId,
     q,
-    items: readFeed(db, { topicId, tagId, q }),
+    items: page.items,
+    nextCursor: page.nextCursor,
   };
 }
 
@@ -67,9 +71,20 @@ export async function action({ request }: ActionFunctionArgs) {
 
 
 export default function Home() {
-  const { items, topicId, tagId, q } = useLoaderData<typeof loader>();
+  const {
+    items: initialItems,
+    nextCursor: initialNextCursor,
+    topicId,
+    tagId,
+    q,
+  } = useLoaderData<typeof loader>();
   // 主题列表在根路由已经读过；首页只取条目，避免每次筛选都再查一遍主题和标签。
   const topics = useRouteLoaderData<typeof rootLoader>("root")?.topics ?? [];
+  const { items, nextCursor, loadingMore, loadMoreError, loadMore, handleFeedback } = usePagedFeed({
+    items: initialItems,
+    nextCursor: initialNextCursor,
+    query: { view: "fresh", topicId, tagId, q },
+  });
   const [sheetOpen, setSheetOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const filtered = topicId !== null || tagId !== null;
@@ -132,7 +147,7 @@ export default function Home() {
 
       <ActiveFilterChips topics={topics} topicId={topicId} tagId={tagId} q={q} />
 
-      {items.length === 0 ? (
+      {items.length === 0 && nextCursor === null ? (
         <div className="mt-1 lg:card">
           <EmptyState
             title={feedEmptyTitle(q, filtered, "情报")}
@@ -160,7 +175,23 @@ export default function Home() {
           </EmptyState>
         </div>
       ) : (
-        <DayList items={items} footer={(item) => <FeedbackForm itemId={item.id} />} />
+        <>
+          <DayList
+            items={items}
+            footer={(item) => (
+              <FeedbackForm
+                itemId={item.id}
+                onSubmitted={(verdict) => handleFeedback(item, verdict)}
+              />
+            )}
+          />
+          <LoadMoreButton
+            nextCursor={nextCursor}
+            loading={loadingMore}
+            error={loadMoreError}
+            onLoadMore={() => void loadMore()}
+          />
+        </>
       )}
     </div>
   );

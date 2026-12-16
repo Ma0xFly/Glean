@@ -10,7 +10,6 @@ interface ManualResult {
 interface FeedItemPayload {
   id: number;
   source: string;
-  collectionMethod: string;
   title: string;
   url: string;
   engagement: Record<string, unknown> | null;
@@ -51,9 +50,14 @@ test("手动添加：201，以手动添加入库并出现在情报里，没有�
   const items = await feed(server);
   assert.equal(items.length, 1);
   assert.equal(items[0]!.source, "manual");
-  assert.equal(items[0]!.collectionMethod, "manual");
   assert.equal(items[0]!.title, "手动收藏的文章");
   assert.equal(items[0]!.engagement, null);
+  assert.equal("collectionMethod" in items[0]!, false, "列表不返回采集方式");
+
+  const detailResponse = await fetch(`${server.baseUrl}/api/items/${items[0]!.id}`);
+  assert.equal(detailResponse.status, 200);
+  const detail = (await detailResponse.json()) as { item: { collectionMethod: string } };
+  assert.equal(detail.item.collectionMethod, "manual");
 });
 
 test("不填标题时使用原始网址作为标题", async (t) => {

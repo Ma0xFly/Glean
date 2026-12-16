@@ -88,6 +88,7 @@ interface FeedItemPayload {
 interface FeedPayload {
   items: FeedItemPayload[];
   topics: { id: number; name: string; tags: { id: number; name: string }[] }[];
+  nextCursor: string | null;
 }
 
 type Split = "development" | "holdout";
@@ -522,11 +523,20 @@ test("留出集满 100 条后，新的反馈都归开发集", async (t) => {
   assert.equal(pushed.status, 200);
   assert.equal(pushed.body.inserted, 300);
 
-  const feed = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed`);
-  assert.equal(feed.body.items.length, 300);
+  const feedItems: FeedItemPayload[] = [];
+  let cursor: string | null = null;
+  do {
+    const query = new URLSearchParams({ limit: "100" });
+    if (cursor !== null) query.set("cursor", cursor);
+    const page = await requestJson<FeedPayload>(`${server.baseUrl}/api/feed?${query}`);
+    assert.equal(page.status, 200);
+    feedItems.push(...page.body.items);
+    cursor = page.body.nextCursor;
+  } while (cursor !== null);
+  assert.equal(feedItems.length, 300);
 
   const splits: Split[] = [];
-  for (const entry of feed.body.items) {
+  for (const entry of feedItems) {
     const response = await feedback(server, entry.id, { verdict: "up" });
     assert.equal(response.status, 200);
     splits.push(response.body.feedback.split);

@@ -934,3 +934,49 @@ test("详情页 loader 标已读，卡片用底色与标题色区分已读，标
   const unreadCardAfter = homeAfter.split("<article").slice(1).find((card) => card.includes("未读条目"));
   assert.ok(unreadCardAfter?.includes("bg-read-bg"), "返回列表后该条显示已读底色");
 });
+
+test("列表首屏只渲染并内嵌 30 条，页面底部提供用游标加载更多", async (t) => {
+  const server = await startPagesServer(t);
+
+  const pushed = await fetch(`${server.baseUrl}/api/ingest`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source: "x",
+      items: Array.from({ length: 35 }, (_, index) => ({
+        title: `首屏分页 ${String(index).padStart(2, "0")}`,
+        url: `https://example.com/${randomUUID()}`,
+      })),
+    }),
+  });
+  assert.equal(pushed.status, 200);
+  const ids = ((await pushed.json()) as IngestResponse).results.map((entry) => entry.id!);
+  setFirstSeenAt(
+    server,
+    ids.map((id, index) => ({
+      id,
+      firstSeenAt: new Date(Date.UTC(2026, 11, 14, 0, index, 0)).toISOString(),
+    })),
+  );
+
+  const response = await fetch(`${server.baseUrl}/`);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  const markup = renderedMarkup(html);
+  assert.equal(markup.split("<article").length - 1, 30, "SSR 只渲染首页 30 张卡片");
+  assert.ok(markup.includes("首屏分页 34"), "最新条目在第一页");
+  assert.ok(!markup.includes("首屏分页 04"), "第 31 条及之后留给加载更多");
+  assert.ok(markup.includes("加载更多"), "还有更多时显示加载更多按钮");
+  assert.ok(markup.includes("card-lazy"), "卡片带 content-visibility 懒渲染类");
+
+  const cursor = (await (await fetch(`${server.baseUrl}/api/feed?limit=30`)).json()) as {
+    nextCursor: string | null;
+  };
+  assert.ok(cursor.nextCursor);
+  const next = await fetch(`${server.baseUrl}/api/feed?cursor=${encodeURIComponent(cursor.nextCursor)}`);
+  assert.equal(next.status, 200);
+  const nextBody = (await next.json()) as { items: { title: string }[]; nextCursor: string | null };
+  assert.equal(nextBody.items.length, 5);
+  assert.equal(nextBody.nextCursor, null);
+  assert.ok(nextBody.items.some((entry) => entry.title === "首屏分页 04"));
+});

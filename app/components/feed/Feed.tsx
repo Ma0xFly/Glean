@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Form, Link } from "react-router";
 import { SEARCH_QUERY_MAX_LENGTH, type FeedItem, type FeedTopic } from "../../../src/server/feed.ts";
 import { IconCheck, IconChevronRight, IconClose } from "../icons";
+import { buttonClass } from "../ui/Controls";
 import { BookmarkButton } from "./BookmarkButton";
 import {
   Engagement,
@@ -113,7 +114,7 @@ export function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: Rea
   const read = item.read || locallyRead;
   return (
     <article
-      className={`relative min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4${
+      className={`card-lazy relative min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4${
         read ? " card-read bg-read-bg hover:bg-read-bg-hover" : ""
       }`}
     >
@@ -208,6 +209,146 @@ export function DayList<Item extends FeedItem>({
           </ol>
         </section>
       ))}
+    </div>
+  );
+}
+
+export type FeedPageView = "fresh" | "liked" | "saved" | "rejected";
+
+export interface PagedFeedQuery {
+  view: FeedPageView;
+  topicId?: number | null;
+  tagId?: number | null;
+  q?: string;
+  reason?: string | null;
+  source?: string | null;
+}
+
+function feedApiPath(query: PagedFeedQuery, cursor: string | null): string {
+  const params = new URLSearchParams({ view: query.view });
+  if (query.topicId != null) params.set("topicId", String(query.topicId));
+  if (query.tagId != null) params.set("tagId", String(query.tagId));
+  if (query.q) params.set("q", query.q);
+  if (query.reason) params.set("reason", query.reason);
+  if (query.source) params.set("source", query.source);
+  if (cursor !== null) params.set("cursor", cursor);
+  return `/api/feed?${params.toString()}`;
+}
+
+/** 走 focus 不重挂载的页面尤其需要重置：loader 数据变了说明筛选/搜索也变了，旧游标不能续到新列表。 */
+export function usePagedFeed<Item extends FeedItem>({
+  items: initialItems,
+  nextCursor: initialNextCursor,
+  query,
+}: {
+  items: Item[];
+  nextCursor: string | null;
+  query: PagedFeedQuery;
+}) {
+  const [items, setItems] = useState(initialItems);
+  const [nextCursor, setNextCursor] = useState(initialNextCursor);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const requestSeq = useRef(0);
+  const queryKey = feedApiPath(query, null);
+
+  useEffect(() => {
+    requestSeq.current += 1;
+    setItems(initialItems);
+    setNextCursor(initialNextCursor);
+    setLoadingMore(false);
+    setLoadMoreError(null);
+    return () => {
+      requestSeq.current += 1;
+    };
+  }, [initialItems, initialNextCursor, queryKey]);
+
+  const loadMore = async () => {
+    if (!nextCursor || loadingMore) return;
+    const seq = ++requestSeq.current;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+    try {
+      const response = await fetch(feedApiPath(query, nextCursor), { headers: { Accept: "application/json" } });
+      if (!response.ok) {
+        let message = `加载失败（${response.status}）`;
+        try {
+          const body = (await response.json()) as { message?: string; error?: string };
+          message = body.message ?? body.error ?? message;
+        } catch {
+          // 非 JSON 错误页保留状态码文案。
+        }
+        throw new Error(message);
+      }
+      const payload = (await response.json()) as { items: Item[]; nextCursor: string | null };
+      if (seq !== requestSeq.current) return;
+      setItems((previous) => {
+        const seen = new Set(previous.map((item) => item.id));
+        return [...previous, ...payload.items.filter((item) => !seen.has(item.id))];
+      });
+      setNextCursor(payload.nextCursor ?? null);
+    } catch (reason) {
+      if (seq !== requestSeq.current) return;
+      setLoadMoreError(reason instanceof Error ? reason.message : "加载更多失败，请重试");
+    } finally {
+      if (seq === requestSeq.current) setLoadingMore(false);
+    }
+  };
+
+  const handleFeedback = (item: Item, verdict: "up" | "down") => {
+    // 与各视图的 SQL 规则保持一致：情报任何反馈都离开；精选只有 👎 离开；
+    // 落选列表 👍 离开，👎 会把原因改成 disliked，所以在其它原因筛选下也会离开。
+    const remove =
+      query.view === "fresh" ||
+      (query.view === "liked" && verdict === "down") ||
+      (query.view === "rejected" &&
+        (verdict === "up" || (query.reason != null && query.reason !== "disliked")));
+    if (remove) {
+      setItems((previous) => previous.filter((entry) => entry.id !== item.id));
+      return;
+    }
+    if (query.view === "rejected" && verdict === "down") {
+      // 无原因筛选时 👎 留在落选列表，但服务端已把原因改成 disliked，卡片不能继续显示旧原因。
+      setItems((previous) =>
+        previous.map((entry) =>
+          entry.id === item.id
+            ? { ...entry, rejectionReason: "disliked", rejectionDetail: "点过 👎" }
+            : entry,
+        ),
+      );
+    }
+  };
+
+  return { items, nextCursor, loadingMore, loadMoreError, loadMore, handleFeedback };
+}
+
+export function LoadMoreButton({
+  nextCursor,
+  loading,
+  error,
+  onLoadMore,
+}: {
+  nextCursor: string | null;
+  loading: boolean;
+  error: string | null;
+  onLoadMore: () => void;
+}) {
+  if (nextCursor === null) return null;
+  return (
+    <div className="flex flex-col items-center gap-2 py-5">
+      <button
+        type="button"
+        onClick={onLoadMore}
+        disabled={loading}
+        className={buttonClass("secondary")}
+      >
+        {loading ? "加载中…" : "加载更多"}
+      </button>
+      {error ? (
+        <p role="alert" className="text-[12.5px] text-hot">
+          {error}
+        </p>
+      ) : null}
     </div>
   );
 }

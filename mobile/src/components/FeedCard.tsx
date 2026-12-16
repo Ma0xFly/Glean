@@ -1,7 +1,7 @@
 import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
 import { Pressable, StyleSheet, Text } from "react-native";
-import type { FeedItem } from "../api";
+import type { FeedListItem } from "../api";
 import { openItemSource } from "../deeplink";
 import { rejectionReasonLabel } from "../format";
 import { markReadOptimistically, useIsRead } from "../read-state";
@@ -12,11 +12,14 @@ function tapFeedback(): void {
   void Haptics.selectionAsync().catch(() => {});
 }
 
-export function FeedCard({ item }: { item: FeedItem }) {
+export function FeedCard({ item }: { item: FeedListItem }) {
   const router = useRouter();
   const { colors } = useTheme();
   const read = useIsRead(item);
-  const rejection = item.rejectionDetail ?? rejectionReasonLabel(item.rejectionReason);
+  const rejection =
+    "rejectionReason" in item
+      ? item.rejectionDetail ?? rejectionReasonLabel(item.rejectionReason)
+      : null;
 
   const openDetail = () => {
     tapFeedback();

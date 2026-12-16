@@ -755,9 +755,9 @@ test("广告落选：不产生打分调用，离开情报，落选列表与详�
   const rejectedItem = rejected.body.items[0]!;
   assert.equal(rejectedItem.rejectionReason, "below_threshold");
   assert.equal(rejectedItem.rejectionDetail, "广告概率 0.93");
-  assert.equal(rejectedItem.modelRejected, true);
-  assert.equal(rejectedItem.screening?.isAd, 0.93);
-  assert.equal(rejectedItem.judgment, null);
+  assert.equal("modelRejected" in rejectedItem, false, "列表不返回模型判断字段");
+  assert.equal("screening" in rejectedItem, false);
+  assert.equal("judgment" in rejectedItem, false);
   // 被初筛判为广告的条目不会进打分，也就永远不会有推荐理由，前端不该显示「正在生成」。
   assert.equal(rejectedItem.recommendable, false);
 
@@ -793,8 +793,7 @@ test("不属于任何主题落选：不产生打分调用，落选原因是不�
   const rejected = await rejectedFeed(server);
   assert.equal(rejected.body.items[0]?.rejectionReason, "below_threshold");
   assert.equal(rejected.body.items[0]?.rejectionDetail, "不属于任何主题");
-  assert.equal(rejected.body.items[0]?.screening?.topicId, null);
-  assert.equal(rejected.body.items[0]?.screening?.topicName, null);
+  assert.equal("screening" in (rejected.body.items[0] ?? {}), false, "列表不返回模型判断字段");
   // 没有主题的条目不会进打分，推荐理由占位也要关掉。
   assert.equal(rejected.body.items[0]?.recommendable, false);
 

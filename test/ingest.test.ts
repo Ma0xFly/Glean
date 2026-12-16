@@ -40,19 +40,19 @@ interface FeedTag {
 interface FeedItem {
   id: number;
   source: string;
-  collectionMethod: string;
-  searchTerm: string | null;
-  collectionConditions: Record<string, unknown> | null;
   url: string;
   title: string;
   author: string | null;
   publishedAt: string | null;
-  summary: string | null;
   engagement: Record<string, unknown> | null;
   tags: FeedTag[];
 }
 
 interface ItemDetail extends FeedItem {
+  collectionMethod: string;
+  searchTerm: string | null;
+  collectionConditions: Record<string, unknown> | null;
+  summary: string | null;
   content: string | null;
   transcript: string | null;
   feedback: { verdict: string; reason: string | null; createdAt: string } | null;

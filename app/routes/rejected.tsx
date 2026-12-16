@@ -12,7 +12,16 @@ import {
   type RejectionReason,
 } from "../../src/server/feed.ts";
 import { saveItemFormSubmission } from "../../src/server/item-actions.ts";
-import { DayList, FilterPill, SearchChip, SearchForm, TagFilterRow, feedEmptyTitle } from "../components/feed/Feed";
+import {
+  DayList,
+  FilterPill,
+  LoadMoreButton,
+  SearchChip,
+  SearchForm,
+  TagFilterRow,
+  feedEmptyTitle,
+  usePagedFeed,
+} from "../components/feed/Feed";
 import { FeedbackForm } from "../components/feed/FeedbackForm";
 import { PhoneBar, SearchBarButton } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
@@ -38,13 +47,15 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const reason = parsedReason.ok ? parsedReason.value : null;
   const source = parsedSource.ok ? parsedSource.value : null;
   const q = normalizeSearchQuery(url.searchParams.get("q"));
+  const page = readRejectedFeed(getDatabase(), { topicId, tagId, reason, source, q });
   return {
     topicId,
     tagId,
     reason,
     source,
     q,
-    items: readRejectedFeed(getDatabase(), { topicId, tagId, reason, source, q }),
+    items: page.items,
+    nextCursor: page.nextCursor,
   };
 }
 
@@ -92,8 +103,21 @@ function FilterRow({ label, children }: { label: string; children: ReactNode }) 
 }
 
 export default function Rejected() {
-  const { items, topicId, reason, source, tagId, q } = useLoaderData<typeof loader>();
+  const {
+    items: initialItems,
+    nextCursor: initialNextCursor,
+    topicId,
+    reason,
+    source,
+    tagId,
+    q,
+  } = useLoaderData<typeof loader>();
   const topics = useRouteLoaderData<typeof rootLoader>("root")?.topics ?? [];
+  const { items, nextCursor, loadingMore, loadMoreError, loadMore, handleFeedback } = usePagedFeed({
+    items: initialItems,
+    nextCursor: initialNextCursor,
+    query: { view: "rejected", topicId, tagId, q, reason, source },
+  });
   const [searchOpen, setSearchOpen] = useState(false);
   const searching = q !== "";
   const otherFiltered = topicId !== null || reason !== null || source !== null || tagId !== null;
@@ -180,7 +204,7 @@ export default function Rejected() {
         ) : null}
       </div>
 
-      {items.length === 0 ? (
+      {items.length === 0 && nextCursor === null ? (
         <div className="mt-1 lg:card">
           <EmptyState
             title={feedEmptyTitle(q, otherFiltered, "落选条目")}
@@ -208,6 +232,7 @@ export default function Rejected() {
           </EmptyState>
         </div>
       ) : (
+        <>
         <DayList
           items={items}
           badge={(item) => {
@@ -233,10 +258,18 @@ export default function Rejected() {
                 upTitle="撤销落选，进入精选"
                 downTitle="保持落选，记为点过 👎"
                 upLabel="👍 救回"
+                onSubmitted={(verdict) => handleFeedback(item, verdict)}
               />
             )
           }
         />
+        <LoadMoreButton
+          nextCursor={nextCursor}
+          loading={loadingMore}
+          error={loadMoreError}
+          onLoadMore={() => void loadMore()}
+        />
+        </>
       )}
     </div>
   );
