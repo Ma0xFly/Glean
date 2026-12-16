@@ -52,7 +52,7 @@ const MAX_AGE_SETTING_KEY = "max_age_days";
 const DEFAULT_MAX_AGE_DAYS = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function loadMaxAgeDays(db: DatabaseSync): number {
+export function readMaxAgeDays(db: DatabaseSync): number {
   const row = db.prepare("SELECT value FROM settings WHERE key = ?").get(MAX_AGE_SETTING_KEY) as
     | { value: string }
     | undefined;
@@ -112,7 +112,7 @@ function metricValue(source: ItemSource, engagement: string | null): number | nu
 export function createScreeningEvaluator(db: DatabaseSync): ScreeningEvaluator {
   const limits = loadLimits(db);
   // 一批条目共用同一个判定时刻和门槛，避免逐条变化导致边界前后不一致。
-  const cutoffMs = Date.now() - loadMaxAgeDays(db) * DAY_MS;
+  const cutoffMs = Date.now() - readMaxAgeDays(db) * DAY_MS;
   const findItem = db.prepare("SELECT source, engagement, rejection_reason, published_at FROM items WHERE id = ?");
   const findTagIds = db.prepare("SELECT tag_id FROM item_tags WHERE item_id = ? ORDER BY tag_id");
   const findFeedback = db.prepare("SELECT verdict FROM feedback WHERE item_id = ?");
@@ -141,7 +141,6 @@ export function createScreeningEvaluator(db: DatabaseSync): ScreeningEvaluator {
       // 多标签条目取“任一标签放行”的并集语义：所有标签都排除才落选。
       if (relevant.length === tagIds.length) {
         // 下限不可能为空（loadLimits 已经跳过），这里上限为空表示不设上限。
-        // 超龄和互动量超出范围取「或」：任一命中都记 out_of_range。
         outOfRange =
           outOfRange ||
           !relevant.some((limit) => value >= limit.minValue && (limit.maxValue === null || value <= limit.maxValue));

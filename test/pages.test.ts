@@ -8,6 +8,11 @@ import { seedJudgment, seedScreening, setFirstSeenAt, startTestServer, type Test
 import type { FilterSheetRenderProps } from "./sheet-render.tsx";
 
 const TOKEN = "pages-test-token";
+const DAY_MS = 86_400_000;
+
+function daysAgoIso(days: number): string {
+  return new Date(Date.now() - days * DAY_MS).toISOString();
+}
 
 interface IngestResponse {
   results: { id: number | null }[];
@@ -135,9 +140,9 @@ test("卡片显示百分制整数分数，未打分的条目不显示分数；�
     body: JSON.stringify({
       source: "bilibili",
       items: [
-        { title: "有分数条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-01T00:00:00Z" },
-        { title: "无分数条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-02T00:00:00Z" },
-        { title: "零分落选条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-03T00:00:00Z" },
+        { title: "有分数条目", url: `https://example.com/${randomUUID()}`, publishedAt: daysAgoIso(3) },
+        { title: "无分数条目", url: `https://example.com/${randomUUID()}`, publishedAt: daysAgoIso(2) },
+        { title: "零分落选条目", url: `https://example.com/${randomUUID()}`, publishedAt: daysAgoIso(1) },
       ],
     }),
   });
@@ -564,21 +569,21 @@ test("搜索按标题和简介过滤、回填输入框，筛选链接保留 q，
         {
           title: "Alpha 标题命中",
           url: `https://example.com/${randomUUID()}`,
-          publishedAt: "2026-12-01T00:00:00Z",
+          publishedAt: daysAgoIso(3),
           tagIds: [tag],
         },
         {
           title: "只有简介命中",
           summary: "这里也提到 alpha",
           url: `https://example.com/${randomUUID()}`,
-          publishedAt: "2026-12-02T00:00:00Z",
+          publishedAt: daysAgoIso(2),
           tagIds: [tag],
         },
         {
           title: "完全无关",
           summary: "beta",
           url: `https://example.com/${randomUUID()}`,
-          publishedAt: "2026-12-03T00:00:00Z",
+          publishedAt: daysAgoIso(1),
           tagIds: [tag],
         },
       ],
@@ -727,9 +732,9 @@ test("稍后读只列收藏条目并按采集日期分组，空状态、导航�
     body: JSON.stringify({
       source: "bilibili",
       items: [
-        { title: "收藏新条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-02T00:00:00Z", tagIds: [tag] },
-        { title: "收藏旧条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-01T00:00:00Z", tagIds: [tag] },
-        { title: "未收藏条目", url: `https://example.com/${randomUUID()}`, publishedAt: "2026-12-03T00:00:00Z", tagIds: [tag] },
+        { title: "收藏新条目", url: `https://example.com/${randomUUID()}`, publishedAt: daysAgoIso(1), tagIds: [tag] },
+        { title: "收藏旧条目", url: `https://example.com/${randomUUID()}`, publishedAt: daysAgoIso(2), tagIds: [tag] },
+        { title: "未收藏条目", url: `https://example.com/${randomUUID()}`, publishedAt: daysAgoIso(3), tagIds: [tag] },
       ],
     }),
   });

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { ensureRulesConsistent } from "../src/server/rules.ts";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "screening-test-token";
@@ -735,6 +736,32 @@ test("修改 maxAgeDays 后存量条目立即按新门槛重判", async (t) => {
   assert.equal((await itemDetail(server, id)).rejectionReason, null);
   assert.deepEqual(await freshTitles(server), ["10 天前的条目"]);
   assert.deepEqual(await rejectedFeed(server), []);
+});
+
+test("启动时按当前 max_age_days 重判旧版本遗留的存量条目", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const pushed = await push(server, "bilibili", [
+    item({ title: "升级前的旧条目", publishedAt: daysAgoIso(1) }),
+  ]);
+  const id = pushedId(pushed, 0);
+  assert.equal((await itemDetail(server, id)).rejectionReason, null);
+
+  withDb(server.dbPath, (db) => {
+    db.prepare("UPDATE items SET published_at = ?, rejection_reason = NULL WHERE id = ?").run(daysAgoIso(30), id);
+    // 模拟升级前的规则指纹（旧版本只对规则表做哈希，无规则时是空串哈希）。
+    const legacyFingerprint = createHash("sha256").update("", "utf8").digest("hex");
+    db.prepare(
+      `INSERT INTO settings (key, value, updated_at)
+       VALUES ('rules_fingerprint', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    ).run(legacyFingerprint);
+    ensureRulesConsistent(db);
+  });
+
+  assert.equal((await itemDetail(server, id)).rejectionReason, "out_of_range");
+  assert.deepEqual(await freshTitles(server), []);
 });
 
 test("有反馈的老条目行为不变：👍 不写 out_of_range，👎 仍是 disliked", async (t) => {

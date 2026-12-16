@@ -625,6 +625,14 @@ def _parse_x_since_date(value: object) -> date | None:
         return None
 
 
+def _normalize_utc(parsed: datetime | None) -> datetime | None:
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 def parse_x_published_at(value: object) -> datetime | None:
     """X 的发布时间形如 Wed Dec 02 12:31:41 +0000 2026；解析不了就当未知。"""
     if not isinstance(value, str) or not value.strip():
@@ -633,11 +641,7 @@ def parse_x_published_at(value: object) -> datetime | None:
         parsed = parsedate_to_datetime(value.strip())
     except (TypeError, ValueError, OverflowError):
         return None
-    if parsed is None:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+    return _normalize_utc(parsed)
 
 
 def _x_id_from_url(url: str) -> str | None:
@@ -839,21 +843,12 @@ def parse_published_at(value: object) -> datetime | None:
             parsed = parsedate_to_datetime(text)
         except (TypeError, ValueError, OverflowError):
             return None
-    if parsed is None:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+    return _normalize_utc(parsed)
 
 
-def filter_recent_items(
-    items: list[dict],
-    max_age_days: int,
-    now: datetime | None = None,
-) -> list[dict]:
+def filter_recent_items(items: list[dict], max_age_days: int) -> list[dict]:
     """丢弃发布时间严格早于 now - max_age_days 的条目；未知发布时间放行。"""
-    reference = now if now is not None else datetime.now(timezone.utc)
-    cutoff = reference - timedelta(days=max_age_days)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
     kept: list[dict] = []
     for item in items:
         published = parse_published_at(item.get("publishedAt")) if isinstance(item, dict) else None

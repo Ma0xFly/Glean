@@ -6,6 +6,11 @@ import { startTestServer, type TestServer } from "./helpers.ts";
 
 const PASSWORD = "api-app-password";
 const INGEST_TOKEN = "api-app-ingest-token";
+const DAY_MS = 86_400_000;
+
+function daysAgoIso(days: number): string {
+  return new Date(Date.now() - days * DAY_MS).toISOString();
+}
 
 interface FeedPayload {
   items: { id: number; title: string; bookmarked: boolean; topicId: number | null }[];
@@ -161,21 +166,21 @@ test("GET /api/feed?view=saved 只列收藏条目，取消收藏后移除，并�
           title: "收藏条目甲",
           url: `https://example.com/${randomUUID()}`,
           summary: "alpha 介绍",
-          publishedAt: "2026-12-01T00:00:00Z",
+          publishedAt: daysAgoIso(3),
           tagIds: [tagA],
         },
         {
           title: "收藏条目乙",
           url: `https://example.com/${randomUUID()}`,
           summary: "beta 介绍",
-          publishedAt: "2026-12-02T00:00:00Z",
+          publishedAt: daysAgoIso(2),
           tagIds: [tagB],
         },
         {
           title: "未收藏条目丙",
           url: `https://example.com/${randomUUID()}`,
           summary: "alpha 介绍",
-          publishedAt: "2026-12-03T00:00:00Z",
+          publishedAt: daysAgoIso(1),
           tagIds: [tagA],
         },
       ],
