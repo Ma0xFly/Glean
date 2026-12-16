@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useFocusEffect } from "expo-router";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Keyboard,
@@ -14,7 +15,9 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   fetchFeed,
-  type FeedItem,
+  getCachedFeed,
+  type CachedFeed,
+  type FeedListItem,
   type FeedTopic,
   type FeedView,
   SEARCH_QUERY_MAX_LENGTH,
@@ -51,10 +54,19 @@ export function FeedScreen({ view }: { view: FeedView }) {
   const insets = useSafeAreaInsets();
   const { title, emptyText } = FEED_VIEW_COPY[view];
 
-  const [items, setItems] = useState<FeedItem[]>([]);
-  const [topics, setTopics] = useState<FeedTopic[]>([]);
-  const [loading, setLoading] = useState(true);
+  // 首次挂载时优先用模块缓存立即渲染；过期时仍先显示缓存，再由 effect 后台刷新。
+  const initialCacheRef = useRef<CachedFeed | null | undefined>(undefined);
+  if (initialCacheRef.current === undefined) initialCacheRef.current = getCachedFeed(view);
+  const initialCache = initialCacheRef.current;
+
+  const [items, setItems] = useState<FeedListItem[]>(initialCache?.response.items ?? []);
+  const [topics, setTopics] = useState<FeedTopic[]>(initialCache?.response.topics ?? []);
+  const [nextCursor, setNextCursor] = useState<string | null>(
+    initialCache?.response.nextCursor ?? null,
+  );
+  const [loading, setLoading] = useState(initialCache === null);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [topicId, setTopicId] = useState<number | null>(null);
@@ -67,10 +79,12 @@ export function FeedScreen({ view }: { view: FeedView }) {
   const requestSeq = useRef(0);
 
   const load = useCallback(
-    async (mode: "initial" | "refresh") => {
+    async (mode: "initial" | "refresh" | "revalidate") => {
       const seq = ++requestSeq.current;
+      // 刷新/重拉会取消正在进行的加载更多；不清掉标志会让 onEndReached 永久被防重入挡住。
+      setLoadingMore(false);
       if (mode === "initial") setLoading(true);
-      else setRefreshing(true);
+      else if (mode === "refresh") setRefreshing(true);
       setError(null);
 
       try {
@@ -78,6 +92,7 @@ export function FeedScreen({ view }: { view: FeedView }) {
         if (seq !== requestSeq.current) return;
         setItems(response.items);
         setTopics(response.topics);
+        setNextCursor(response.nextCursor);
       } catch (reason) {
         if (seq !== requestSeq.current) return;
         setError(reason instanceof Error ? reason.message : "加载失败");
@@ -91,14 +106,58 @@ export function FeedScreen({ view }: { view: FeedView }) {
     [view, topicId, tagId, q],
   );
 
-  useEffect(() => {
-    // 搜索/筛选变化后先清空旧结果，避免把上一个条件的列表当成新条件的加载结果。
-    setItems([]);
-    void load("initial");
-    return () => {
+  useFocusEffect(
+    useCallback(() => {
       requestSeq.current += 1;
-    };
-  }, [load]);
+      setLoadingMore(false);
+      const cached = getCachedFeed(view, { topicId, tagId, q: q || undefined });
+      if (cached) {
+        setItems(cached.response.items);
+        setTopics(cached.response.topics);
+        setNextCursor(cached.response.nextCursor);
+        setError(null);
+        setLoading(false);
+        setRefreshing(false);
+        // 60 秒内直接命中缓存；过期则保留旧列表在屏幕上，后台静默换新。
+        if (!cached.fresh) void load("revalidate");
+      } else {
+        // 搜索/筛选变化或从详情改完反馈回来时，缓存已失效：先清空旧结果再拉第一页。
+        setItems([]);
+        setNextCursor(null);
+        void load("initial");
+      }
+      return () => {
+        requestSeq.current += 1;
+      };
+    }, [load, view, topicId, tagId, q]),
+  );
+
+  const loadMore = useCallback(async () => {
+    if (!nextCursor || loadingMore || loading || refreshing) return;
+    const seq = ++requestSeq.current;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const response = await fetchFeed(view, {
+        topicId,
+        tagId,
+        q: q || undefined,
+        cursor: nextCursor,
+      });
+      if (seq !== requestSeq.current) return;
+      setItems((previous) => {
+        const seen = new Set(previous.map((item) => item.id));
+        return [...previous, ...response.items.filter((item) => !seen.has(item.id))];
+      });
+      setTopics(response.topics);
+      setNextCursor(response.nextCursor);
+    } catch (reason) {
+      if (seq !== requestSeq.current) return;
+      setError(reason instanceof Error ? reason.message : "加载更多失败");
+    } finally {
+      if (seq === requestSeq.current) setLoadingMore(false);
+    }
+  }, [view, topicId, tagId, q, nextCursor, loadingMore, loading, refreshing]);
 
   const sections = useMemo(() => groupByBeijingDay(items), [items]);
   const selectedTopic = topicId === null ? null : topics.find((topic) => topic.id === topicId) ?? null;
@@ -213,6 +272,18 @@ export function FeedScreen({ view }: { view: FeedView }) {
         stickySectionHeadersEnabled={false}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContent}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={7}
+        onEndReached={() => void loadMore()}
+        onEndReachedThreshold={0.5}
+        ListFooterComponent={
+          loadingMore ? (
+            <View style={styles.footerLoading}>
+              <ActivityIndicator color={colors.accent} />
+            </View>
+          ) : undefined
+        }
         ListHeaderComponent={
           error ? (
             <View style={styles.errorBanner}>
@@ -371,6 +442,10 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     paddingHorizontal: 14,
     paddingBottom: 24,
+  },
+  footerLoading: {
+    paddingVertical: 16,
+    alignItems: "center",
   },
   sectionTitle: {
     fontSize: 12,

@@ -233,6 +233,11 @@
   details[open] > summary .details-chevron {
     transform: rotate(90deg);
   }
+  /* 长列表里让浏览器跳过屏幕外卡片的布局与绘制，滚动到附近再计算。 */
+  .card-lazy {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 120px;
+  }
 }
 
 /* 卡片和「井」做成 utility，带变体也能用（比如桌面是卡片、手机是普通行）。 */

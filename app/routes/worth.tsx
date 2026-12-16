@@ -10,10 +10,12 @@ import {
   DayList,
   FeedFilterSheet,
   FeedFilters,
+  LoadMoreButton,
   SearchForm,
   TopicBadge,
   feedEmptyTitle,
   feedHref,
+  usePagedFeed,
 } from "../components/feed/Feed";
 import { FeedbackForm } from "../components/feed/FeedbackForm";
 import { FilterBarButton, PhoneBar, SearchBarButton } from "../components/shell/SiteShell";
@@ -42,12 +44,14 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const db = getDatabase();
   // 门槛也要显示在页面上，和列表筛选读同一份当前设置。
   const pickMinScore = readModelSettings(db).pickMinScore;
+  const page = readWorthFeed(db, { topicId, tagId, q });
   return {
     topicId,
     tagId,
     q,
     pickMinScore,
-    items: readWorthFeed(db, { topicId, tagId, q }),
+    items: page.items,
+    nextCursor: page.nextCursor,
   };
 }
 
@@ -66,8 +70,20 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function Worth() {
-  const { items, topicId, tagId, q, pickMinScore } = useLoaderData<typeof loader>();
+  const {
+    items: initialItems,
+    nextCursor: initialNextCursor,
+    topicId,
+    tagId,
+    q,
+    pickMinScore,
+  } = useLoaderData<typeof loader>();
   const topics = useRouteLoaderData<typeof rootLoader>("root")?.topics ?? [];
+  const { items, nextCursor, loadingMore, loadMoreError, loadMore, handleFeedback } = usePagedFeed({
+    items: initialItems,
+    nextCursor: initialNextCursor,
+    query: { view: "liked", topicId, tagId, q },
+  });
   const [sheetOpen, setSheetOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const filtered = topicId !== null || tagId !== null;
@@ -133,7 +149,7 @@ export default function Worth() {
 
       <ActiveFilterChips topics={topics} topicId={topicId} tagId={tagId} basePath="/worth" q={q} />
 
-      {items.length === 0 ? (
+      {items.length === 0 && nextCursor === null ? (
         <div className="mt-1 lg:card">
           <EmptyState
             title={feedEmptyTitle(q, filtered, "精选")}
@@ -161,17 +177,26 @@ export default function Worth() {
           </EmptyState>
         </div>
       ) : (
-        <DayList
-          items={items}
-          badge={(item) => <TopicBadge topicName={item.topicName} />}
-          footer={(item) => (
-            <FeedbackForm
-              itemId={item.id}
-              upTitle="留在精选"
-              downTitle="离开精选，归入落选列表"
-            />
-          )}
-        />
+        <>
+          <DayList
+            items={items}
+            badge={(item) => <TopicBadge topicName={item.topicName} />}
+            footer={(item) => (
+              <FeedbackForm
+                itemId={item.id}
+                upTitle="留在精选"
+                downTitle="离开精选，归入落选列表"
+                onSubmitted={(verdict) => handleFeedback(item, verdict)}
+              />
+            )}
+          />
+          <LoadMoreButton
+            nextCursor={nextCursor}
+            loading={loadingMore}
+            error={loadMoreError}
+            onLoadMore={() => void loadMore()}
+          />
+        </>
       )}
     </div>
   );

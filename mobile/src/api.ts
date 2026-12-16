@@ -29,31 +29,51 @@ export interface FeedTag {
   keywordId: number | null;
 }
 
+/** 列表卡片字段；summary、采集条件和模型判断只在详情接口返回。 */
 export interface FeedItem {
   id: number;
-  source: string;
   url: string;
-  title: string;
+  source: string;
   author: string | null;
   publishedAt: string | null;
   firstSeenAt: string;
-  summary: string | null;
+  title: string;
   recommendation: string | null;
-  score: number | null;
-  read: boolean;
-  bookmarked: boolean;
+  recommendable: boolean;
+  engagement: Record<string, unknown> | null;
   tags: FeedTag[];
-  rejectionReason?: string | null;
-  rejectionDetail?: string | null;
+  topicId: number | null;
+  topicName: string | null;
+  score: number | null;
+  bookmarked: boolean;
+  read: boolean;
 }
 
+export interface LikedFeedItem extends FeedItem {
+  feedback: FeedFeedback | null;
+}
+
+export interface RejectedFeedItem extends FeedItem {
+  rejectionReason: string;
+  rejectionDetail: string | null;
+}
+
+export type FeedListItem = FeedItem | LikedFeedItem | RejectedFeedItem;
+
 export interface FeedItemDetail extends FeedItem {
+  collectionMethod: string;
+  searchTerm: string | null;
+  collectionConditions: Record<string, unknown> | null;
+  summary: string | null;
   content: string | null;
   transcript: string | null;
   feedback: FeedFeedback | null;
-  judgment: { highlights: string | null } | null;
   rejectionReason: string | null;
   rejectionDetail: string | null;
+  modelRejected: boolean;
+  screening: Record<string, unknown> | null;
+  judgment: ({ highlights: string | null } & Record<string, unknown>) | null;
+  threshold: { isAdMax: number; fitMin: number; actionableMin: number; passed: boolean };
 }
 
 export interface FeedTopic {
@@ -63,14 +83,17 @@ export interface FeedTopic {
 }
 
 export interface FeedResponse {
-  items: FeedItem[];
+  items: FeedListItem[];
   topics: FeedTopic[];
+  nextCursor: string | null;
 }
 
 export interface FeedQuery {
   topicId?: number | null;
   tagId?: number | null;
   q?: string;
+  limit?: number;
+  cursor?: string | null;
 }
 
 export class ApiError extends Error {
@@ -85,6 +108,31 @@ export class ApiError extends Error {
 
 let tokenCache: string | null | undefined;
 let unauthorizedHandler: (() => void) | null = null;
+
+const FEED_CACHE_TTL_MS = 60_000;
+
+interface FeedCacheEntry {
+  response: FeedResponse;
+  fetchedAt: number;
+}
+
+// 模块级缓存按 view+筛选键保存第一页及其后续已加载页；Tab 切入先渲染缓存，过期再后台刷新。
+const feedCache = new Map<string, FeedCacheEntry>();
+
+function feedCacheKey(view: FeedView, query: FeedQuery): string {
+  return [view, query.topicId ?? "", query.tagId ?? "", query.q ?? ""].join("|");
+}
+
+export interface CachedFeed {
+  response: FeedResponse;
+  fresh: boolean;
+}
+
+export function getCachedFeed(view: FeedView, query: FeedQuery = {}): CachedFeed | null {
+  const entry = feedCache.get(feedCacheKey(view, query));
+  if (!entry) return null;
+  return { response: entry.response, fresh: Date.now() - entry.fetchedAt < FEED_CACHE_TTL_MS };
+}
 
 async function loadToken(): Promise<string | null> {
   if (tokenCache !== undefined) return tokenCache;
@@ -104,6 +152,7 @@ async function saveToken(token: string | null): Promise<void> {
 
 export async function clearToken(): Promise<void> {
   tokenCache = null;
+  feedCache.clear();
   try {
     await SecureStore.deleteItemAsync(TOKEN_KEY);
   } catch {
@@ -215,7 +264,25 @@ export async function fetchFeed(view: FeedView, query: FeedQuery = {}): Promise<
   if (query.topicId != null) params.push(`topicId=${query.topicId}`);
   if (query.tagId != null) params.push(`tagId=${query.tagId}`);
   if (query.q) params.push(`q=${encodeURIComponent(query.q)}`);
-  return request<FeedResponse>(`/api/feed?${params.join("&")}`);
+  if (query.limit != null) params.push(`limit=${query.limit}`);
+  if (query.cursor) params.push(`cursor=${encodeURIComponent(query.cursor)}`);
+  const response = await request<FeedResponse>(`/api/feed?${params.join("&")}`);
+  const page: FeedResponse = {
+    ...response,
+    nextCursor: typeof response.nextCursor === "string" ? response.nextCursor : null,
+  };
+  const key = feedCacheKey(view, query);
+  if (!query.cursor) {
+    feedCache.set(key, { response: page, fetchedAt: Date.now() });
+  } else {
+    const cached = feedCache.get(key);
+    if (cached) {
+      const seen = new Set(cached.response.items.map((item) => item.id));
+      const items = [...cached.response.items, ...page.items.filter((item) => !seen.has(item.id))];
+      feedCache.set(key, { response: { ...page, items }, fetchedAt: Date.now() });
+    }
+  }
+  return page;
 }
 
 export async function fetchItem(id: number): Promise<FeedItemDetail> {
@@ -231,6 +298,8 @@ export async function toggleBookmark(id: number): Promise<boolean> {
   const data = await request<{ itemId: number; bookmarked: boolean }>(`/api/items/${id}/bookmark`, {
     method: "POST",
   });
+  // 收藏会改变稍后读和卡片状态，下一次切入列表重新取，避免命中旧缓存。
+  feedCache.clear();
   return data.bookmarked;
 }
 
@@ -246,5 +315,7 @@ export async function saveFeedback(
     method: "POST",
     body,
   });
+  // 反馈会改变情报/精选/落选的去留，清掉列表缓存避免回到 Tab 看到旧条目。
+  feedCache.clear();
   return data.feedback;
 }
