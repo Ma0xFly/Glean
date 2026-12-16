@@ -2,7 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
 import * as Linking from "expo-linking";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ComponentType, type Ref } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -22,6 +22,37 @@ import { useTheme } from "../src/theme";
 // 普通 Chrome Mobile UA，不能带 WebView 的 "; wv" 标记；微信风控更容易拦 WebView UA。
 const READER_USER_AGENT =
   "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+/**
+ * 「用微信打开」的页面脚本：文章页点公众号名会弹「即将前往微信打开此内容」，点「前往」后
+ * 页面拿 weixin://dl/business/?ticket=… 票据交给微信，微信里打开同一篇文章。
+ * 这个票据只能由文章页向微信服务器换（我们 App 没法凭空生成），所以在 WebView 里模拟这两次点击；
+ * 没找到元素/弹窗时回报 ok=false，由原生侧回落“复制链接 + 打开微信”。
+ */
+const WECHAT_JUMP_SCRIPT = `(function () {
+  function post(ok) {
+    try { window.ReactNativeWebView.postMessage(JSON.stringify({ type: "glean:wechat-jump", ok: ok })); } catch (e) {}
+  }
+  try {
+    var el = document.querySelector("#js_name") || document.querySelector("#profileBt a");
+    if (!el) { post(false); return; }
+    el.click();
+    var tries = 0;
+    var timer = setInterval(function () {
+      var btns = Array.prototype.slice.call(document.querySelectorAll(".weui-dialog__btn"));
+      var go = btns.filter(function (b) { return (b.textContent || "").indexOf("前往") >= 0; })[0] || document.querySelector(".weui-dialog__btn_primary");
+      if (go) { clearInterval(timer); go.click(); post(true); return; }
+      if (++tries >= 12) { clearInterval(timer); post(false); }
+    }, 150);
+  } catch (e) { post(false); }
+})(); true;`;
+
+type WebViewHandle = { injectJavaScript: (code: string) => void };
+// react-native-webview 14 的 WebView 类型是普通 FC（没声明 ref），运行时是 forwardRef；
+// 这里补一个带 ref 的别名，只给 readers 的 injectJavaScript 用。
+const ReaderWebView = WebView as unknown as ComponentType<
+  ComponentProps<typeof WebView> & { ref?: Ref<WebViewHandle | null> }
+>;
 
 function notify(message: string): void {
   if (Platform.OS === "android") {
@@ -75,6 +106,7 @@ export default function ReaderScreen() {
   const [loading, setLoading] = useState(url !== null);
   const [error, setError] = useState<string | null>(url ? null : "缺少有效的文章链接");
   const [reloadKey, setReloadKey] = useState(0);
+  const webRef = useRef<WebViewHandle | null>(null);
   const previousUrlRef = useRef<string | null>(url);
 
   useEffect(() => {
@@ -110,8 +142,8 @@ export default function ReaderScreen() {
     }
   };
 
-  const openInWechat = async () => {
-    setMenuOpen(false);
+  // 兜底：复制链接后打开微信首页（页面没按预期弹出「前往微信」弹窗时用）。
+  const copyAndOpenWechat = async () => {
     if (!url) return;
     try {
       await Clipboard.setStringAsync(url);
@@ -129,6 +161,16 @@ export default function ReaderScreen() {
     notify("已复制链接，去微信粘贴打开");
     const opened = await openWechatApp();
     if (!opened) notify("未安装微信，已复制链接");
+  };
+
+  const openInWechat = async () => {
+    setMenuOpen(false);
+    if (!url) return;
+    if (!webRef.current) {
+      await copyAndOpenWechat();
+      return;
+    }
+    webRef.current.injectJavaScript(WECHAT_JUMP_SCRIPT);
   };
 
   const openInBrowser = async () => {
@@ -207,13 +249,24 @@ export default function ReaderScreen() {
           </View>
         ) : url ? (
           <>
-            <WebView
+            <ReaderWebView
               key={reloadKey}
+              {...{ ref: webRef }}
               testID="reader-webview"
               source={{ uri: url }}
               userAgent={READER_USER_AGENT}
               setSupportMultipleWindows={false}
               style={[styles.webview, { backgroundColor: colors.bg }]}
+              onMessage={(event) => {
+                try {
+                  const msg = JSON.parse(event.nativeEvent.data) as { type?: string; ok?: boolean };
+                  if (msg?.type !== "glean:wechat-jump") return;
+                  if (msg.ok) notify("已交给微信打开");
+                  else void copyAndOpenWechat();
+                } catch {
+                  // 站点自己的 postMessage，忽略。
+                }
+              }}
               onLoadStart={() => setLoading(true)}
               onLoadEnd={() => setLoading(false)}
               onError={(event) => {
