@@ -176,6 +176,23 @@ function matchesTopic(topic: { id: number } | null | undefined, topicId: number 
   return topicId === null || topic?.id === topicId;
 }
 
+/** 情报、稍后读和落选共用同一条查询与上下文加载路径，避免三处 SQL 和上下文构造漂移。 */
+function selectFeedRows<T extends FeedRow>(
+  db: DatabaseSync,
+  clauses: readonly string[],
+  params: readonly (string | number)[],
+): { rows: T[]; context: FeedRowContext } {
+  const rows = db
+    .prepare(
+      `SELECT ${ITEM_COLUMNS}
+       FROM items i
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY ${LIST_ORDER_BY}`,
+    )
+    .all(...params) as unknown as T[];
+  return { rows, context: readFeedRowContext(db, rows) };
+}
+
 interface FeedRowContext {
   tags: Map<number, FeedTag[]>;
   verdicts: Map<number, ModelVerdict>;
@@ -218,16 +235,7 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
   const params: (string | number)[] = [];
   pushFilterClauses(clauses, params, filter);
 
-  const rows = db
-    .prepare(
-      `SELECT ${ITEM_COLUMNS}
-       FROM items i
-       WHERE ${clauses.join(" AND ")}
-       ORDER BY ${LIST_ORDER_BY}`,
-    )
-    .all(...params) as unknown as FeedRow[];
-
-  const context = readFeedRowContext(db, rows);
+  const { rows, context } = selectFeedRows<FeedRow>(db, clauses, params);
   return rows
     .filter((row) => !(context.verdicts.get(row.id)?.modelRejected ?? false))
     .filter((row) => matchesTopic(context.topics.get(row.id), filter.topicId))
@@ -273,16 +281,7 @@ export function readSavedFeed(
   const params: (string | number)[] = [];
   pushFilterClauses(clauses, params, filter);
 
-  const rows = db
-    .prepare(
-      `SELECT ${ITEM_COLUMNS}
-       FROM items i
-       WHERE ${clauses.join(" AND ")}
-       ORDER BY ${LIST_ORDER_BY}`,
-    )
-    .all(...params) as unknown as FeedRow[];
-
-  const context = readFeedRowContext(db, rows);
+  const { rows, context } = selectFeedRows<FeedRow>(db, clauses, params);
   return rows
     .filter((row) => matchesTopic(context.topics.get(row.id), filter.topicId))
     .map((row) => feedItemFromContext(row, context));
@@ -362,16 +361,7 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
   }
   pushFilterClauses(clauses, params, filter);
 
-  const rows = db
-    .prepare(
-      `SELECT ${ITEM_COLUMNS}
-       FROM items i
-       WHERE ${clauses.join(" AND ")}
-       ORDER BY ${LIST_ORDER_BY}`,
-    )
-    .all(...params) as unknown as RejectedRow[];
-
-  const context = readFeedRowContext(db, rows);
+  const { rows, context } = selectFeedRows<RejectedRow>(db, clauses, params);
   const items: RejectedFeedItem[] = [];
   for (const row of rows) {
     const verdict = context.verdicts.get(row.id);

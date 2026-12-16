@@ -1,6 +1,7 @@
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
 import {
   bearerTokenMatches,
   createSessionCookieValue,
@@ -15,7 +16,7 @@ import { registerBookmarkRoutes } from "./bookmarks.ts";
 import { registerConfigRoutes } from "./config.server.ts";
 import { registerFeedRoutes } from "./feed.ts";
 import { registerFeedbackRoutes } from "./feedback.ts";
-import { readJsonBody } from "./http.ts";
+import { badRequest, readJsonBody } from "./http.ts";
 import { createIngestFailureHandler, createIngestHandler, ingestBodyLimit } from "./ingest.ts";
 import { registerManualRoutes } from "./manual.ts";
 import { registerModelSettingsRoutes } from "./model-settings.ts";
@@ -32,6 +33,8 @@ export interface AppOptions {
   /** 生产模式下由同一个进程提供 build/client；开发模式交给 Vite。 */
   staticRoot?: string;
 }
+
+const loginBodySchema = z.object({ password: z.string() });
 
 /** 登录页不走 React 应用：未登录时连页面 bundle 都不该加载，内联样式足够。 */
 function renderLoginPage(showError = false): string {
@@ -166,15 +169,10 @@ export function createApp({ db, ingestToken, appPassword, staticRoot }: AppOptio
     if (!appPassword) return c.json({ token: null });
 
     const body = await readJsonBody(c);
-    const password =
-      body.ok &&
-      body.value !== null &&
-      typeof body.value === "object" &&
-      !Array.isArray(body.value) &&
-      "password" in body.value
-        ? body.value.password
-        : undefined;
-    if (typeof password !== "string" || !secretMatches(appPassword, password)) {
+    if (!body.ok) return badRequest(c, "请求体必须是 JSON");
+
+    const parsed = loginBodySchema.safeParse(body.value);
+    if (!parsed.success || !secretMatches(appPassword, parsed.data.password)) {
       return c.json({ error: "unauthorized" }, 401);
     }
 

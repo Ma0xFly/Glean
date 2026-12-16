@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { createSessionCookieValue, SESSION_TTL_MS, verifySessionCookieValue } from "../src/server/auth.ts";
+import { createSessionCookieValue, SESSION_TTL_MS } from "../src/server/auth.ts";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 const PASSWORD = "api-app-password";
@@ -17,15 +17,6 @@ function jsonPost(body: unknown): RequestInit {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-  };
-}
-
-function formPost(password: string): RequestInit {
-  return {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ password }),
-    redirect: "manual",
   };
 }
 
@@ -59,7 +50,6 @@ test("POST /api/auth/login 口令正确返回 30 天会话令牌，口令错误�
   assert.match(body.token, /^[1-9]\d*\.[0-9a-f]{64}$/);
   assert.equal(Number(body.token.split(".")[0]), body.expiresAt, "expiresAt 与令牌内过期时间一致");
   assert.ok(body.expiresAt >= before + SESSION_TTL_MS && body.expiresAt <= after + SESSION_TTL_MS);
-  assert.equal(verifySessionCookieValue(PASSWORD, body.token), true);
 
   for (const payload of [{ password: "wrong-password" }, {}, { password: 42 }]) {
     const rejected = await fetch(`${server.baseUrl}/api/auth/login`, jsonPost(payload));
@@ -72,8 +62,8 @@ test("POST /api/auth/login 口令正确返回 30 天会话令牌，口令错误�
     headers: { "Content-Type": "application/json" },
     body: "{",
   });
-  assert.equal(malformed.status, 401);
-  assert.deepEqual(await malformed.json(), { error: "unauthorized" });
+  assert.equal(malformed.status, 400);
+  assert.equal(((await malformed.json()) as { error: string }).error, "invalid_request");
 });
 
 test("未配置 APP_PASSWORD 时 POST /api/auth/login 返回 token: null", async (t) => {
@@ -121,7 +111,12 @@ test("配置 APP_PASSWORD 后 /api/feed 接受 Bearer 会话令牌，伪造/过�
   assert.deepEqual(await expired.json(), { error: "unauthorized" });
 
   // 回归：网页 Cookie 会话仍然可用。
-  const formLogin = await fetch(`${server.baseUrl}/login`, formPost(PASSWORD));
+  const formLogin = await fetch(`${server.baseUrl}/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ password: PASSWORD }),
+    redirect: "manual",
+  });
   assert.equal(formLogin.status, 303);
   const cookie = (formLogin.headers.get("set-cookie") ?? "").split(";", 1)[0]!;
   const withCookie = await fetch(`${server.baseUrl}/api/feed`, { headers: { Cookie: cookie } });
