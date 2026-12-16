@@ -31,7 +31,11 @@ function isWechatArticleUrl(rawUrl: string): boolean {
   return parsed !== null && hostMatches(parsed.host, "mp.weixin.qq.com");
 }
 
-/** 源平台 App 的直达 scheme；公众号没有可靠深链，由阅读页在 App 内展示。 */
+/**
+ * 源平台 App 的直达 scheme；公众号没有可靠深链，由阅读页在 App 内展示。
+ * X 故意不做 scheme 转换：twitter://status 深链在 NewX（12.46+）只打开首页推荐流、不定位帖子；
+ * 直接交 https 链接走系统 App Links 进 X，X 会在首页顶部定位到该帖（与 Chrome 网页“打开 X”一致）。
+ */
 function buildNativeUrl(rawUrl: string): string | null {
   const parsed = parseUrl(rawUrl);
   if (!parsed) return null;
@@ -39,11 +43,6 @@ function buildNativeUrl(rawUrl: string): string | null {
   if (hostMatches(parsed.host, "bilibili.com")) {
     const match = /\/video\/(BV[0-9A-Za-z]+)/.exec(parsed.path);
     return match?.[1] ? `bilibili://video/${match[1]}` : null;
-  }
-
-  if (hostMatches(parsed.host, "x.com") || hostMatches(parsed.host, "twitter.com")) {
-    const match = /^\/[^/]+\/status\/(\d+)/.exec(parsed.path);
-    return match?.[1] ? `twitter://status?id=${match[1]}` : null;
   }
 
   return null;
