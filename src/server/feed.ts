@@ -176,6 +176,23 @@ function matchesTopic(topic: { id: number } | null | undefined, topicId: number 
   return topicId === null || topic?.id === topicId;
 }
 
+/** 情报、稍后读和落选共用同一条查询与上下文加载路径，避免三处 SQL 和上下文构造漂移。 */
+function selectFeedRows<T extends FeedRow>(
+  db: DatabaseSync,
+  clauses: readonly string[],
+  params: readonly (string | number)[],
+): { rows: T[]; context: FeedRowContext } {
+  const rows = db
+    .prepare(
+      `SELECT ${ITEM_COLUMNS}
+       FROM items i
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY ${LIST_ORDER_BY}`,
+    )
+    .all(...params) as unknown as T[];
+  return { rows, context: readFeedRowContext(db, rows) };
+}
+
 interface FeedRowContext {
   tags: Map<number, FeedTag[]>;
   verdicts: Map<number, ModelVerdict>;
@@ -218,16 +235,7 @@ export function readFeed(db: DatabaseSync, filter: FeedFilter): FeedItem[] {
   const params: (string | number)[] = [];
   pushFilterClauses(clauses, params, filter);
 
-  const rows = db
-    .prepare(
-      `SELECT ${ITEM_COLUMNS}
-       FROM items i
-       WHERE ${clauses.join(" AND ")}
-       ORDER BY ${LIST_ORDER_BY}`,
-    )
-    .all(...params) as unknown as FeedRow[];
-
-  const context = readFeedRowContext(db, rows);
+  const { rows, context } = selectFeedRows<FeedRow>(db, clauses, params);
   return rows
     .filter((row) => !(context.verdicts.get(row.id)?.modelRejected ?? false))
     .filter((row) => matchesTopic(context.topics.get(row.id), filter.topicId))
@@ -263,19 +271,20 @@ function compareWorth(a: LikedFeedItem, b: LikedFeedItem): number {
 /**
  * 稍后读：只取收藏过的条目，不受淘汰原因、反馈和模型判断影响。
  * 排序与情报一致（北京采集日期倒序、组内采集时间倒序），页面才能直接复用 DayList 按天切段。
+ * 主题、标签和搜索词筛选与情报共用同一套规则；网页 /saved 不传筛选时保持全部收藏。
  */
-export function readSavedFeed(db: DatabaseSync): FeedItem[] {
-  const rows = db
-    .prepare(
-      `SELECT ${ITEM_COLUMNS}
-       FROM items i
-       WHERE EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id)
-       ORDER BY ${LIST_ORDER_BY}`,
-    )
-    .all() as unknown as FeedRow[];
+export function readSavedFeed(
+  db: DatabaseSync,
+  filter: FeedFilter = { topicId: null, tagId: null },
+): FeedItem[] {
+  const clauses = ["EXISTS (SELECT 1 FROM bookmarks b WHERE b.item_id = i.id)"];
+  const params: (string | number)[] = [];
+  pushFilterClauses(clauses, params, filter);
 
-  const context = readFeedRowContext(db, rows);
-  return rows.map((row) => feedItemFromContext(row, context));
+  const { rows, context } = selectFeedRows<FeedRow>(db, clauses, params);
+  return rows
+    .filter((row) => matchesTopic(context.topics.get(row.id), filter.topicId))
+    .map((row) => feedItemFromContext(row, context));
 }
 
 /**
@@ -352,16 +361,7 @@ export function readRejectedFeed(db: DatabaseSync, filter: RejectedFeedFilter): 
   }
   pushFilterClauses(clauses, params, filter);
 
-  const rows = db
-    .prepare(
-      `SELECT ${ITEM_COLUMNS}
-       FROM items i
-       WHERE ${clauses.join(" AND ")}
-       ORDER BY ${LIST_ORDER_BY}`,
-    )
-    .all(...params) as unknown as RejectedRow[];
-
-  const context = readFeedRowContext(db, rows);
+  const { rows, context } = selectFeedRows<RejectedRow>(db, clauses, params);
   const items: RejectedFeedItem[] = [];
   for (const row of rows) {
     const verdict = context.verdicts.get(row.id);
@@ -692,8 +692,8 @@ export function parseEnumParam<T extends string>(
 export function registerFeedRoutes(app: Hono, db: DatabaseSync): void {
   app.get("/api/feed", (c) => {
     const view = c.req.query("view") ?? "fresh";
-    if (view !== "fresh" && view !== "liked" && view !== "rejected") {
-      return c.json({ error: "invalid_query", message: "view 只能是 fresh、liked 或 rejected" }, 400);
+    if (view !== "fresh" && view !== "liked" && view !== "rejected" && view !== "saved") {
+      return c.json({ error: "invalid_query", message: "view 只能是 fresh、liked、rejected 或 saved" }, 400);
     }
 
     const topicId = parseFilterId(c.req.query("topicId"));
@@ -706,7 +706,7 @@ export function registerFeedRoutes(app: Hono, db: DatabaseSync): void {
     const filter = { topicId: topicId.value, tagId: tagId.value, q };
 
     if (view === "rejected") {
-      // 原因和信源只对落选列表有意义；情报和精选收到这些参数直接忽略。
+      // 原因和信源只对落选列表有意义；情报、精选和稍后读收到这些参数直接忽略。
       const reason = parseEnumParam(c.req.query("reason"), REJECTION_REASONS);
       const source = parseEnumParam(c.req.query("source"), ITEM_SOURCES);
       if (!reason.ok || !source.ok) {
@@ -716,6 +716,10 @@ export function registerFeedRoutes(app: Hono, db: DatabaseSync): void {
         items: readRejectedFeed(db, { ...filter, reason: reason.value, source: source.value }),
         topics: readFeedTopics(db),
       });
+    }
+
+    if (view === "saved") {
+      return c.json({ items: readSavedFeed(db, filter), topics: readFeedTopics(db) });
     }
 
     return c.json({
