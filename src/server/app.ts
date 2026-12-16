@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   bearerTokenMatches,
   createSessionCookieValue,
+  hasValidBearerSession,
   hasValidSession,
   ingestTokenAuth,
   SESSION_COOKIE_NAME,
@@ -14,6 +15,7 @@ import { registerBookmarkRoutes } from "./bookmarks.ts";
 import { registerConfigRoutes } from "./config.server.ts";
 import { registerFeedRoutes } from "./feed.ts";
 import { registerFeedbackRoutes } from "./feedback.ts";
+import { readJsonBody } from "./http.ts";
 import { createIngestFailureHandler, createIngestHandler, ingestBodyLimit } from "./ingest.ts";
 import { registerManualRoutes } from "./manual.ts";
 import { registerModelSettingsRoutes } from "./model-settings.ts";
@@ -144,12 +146,13 @@ export function createApp({ db, ingestToken, appPassword, staticRoot }: AppOptio
   });
 
   if (appPassword) {
-    // 入库接口自己校验 INGEST_TOKEN，其余 /api/* 都要求会话 Cookie；
+    // 入库接口自己校验 INGEST_TOKEN，其余 /api/* 要求会话 Cookie、App 的 Bearer 会话令牌或入库令牌；
     // 脚本可继续用同一入库令牌调用后台接口，避免采集端和页面共用口令。
     app.use("/api/*", async (c, next) => {
       if (
         !isAuthExemptPath(c.req.path) &&
         !hasValidSession(appPassword, c.req.header("cookie")) &&
+        !hasValidBearerSession(appPassword, c.req.header("authorization")) &&
         !bearerTokenMatches(ingestToken, c.req.header("authorization"))
       ) {
         return c.json({ error: "unauthorized" }, 401);
@@ -157,6 +160,29 @@ export function createApp({ db, ingestToken, appPassword, staticRoot }: AppOptio
       await next();
     });
   }
+
+  // App 用 JSON 口令换会话令牌；和网页登录共用 HMAC，令牌值就是 glean_session 的内容。
+  app.post("/api/auth/login", async (c) => {
+    if (!appPassword) return c.json({ token: null });
+
+    const body = await readJsonBody(c);
+    const password =
+      body.ok &&
+      body.value !== null &&
+      typeof body.value === "object" &&
+      !Array.isArray(body.value) &&
+      "password" in body.value
+        ? body.value.password
+        : undefined;
+    if (typeof password !== "string" || !secretMatches(appPassword, password)) {
+      return c.json({ error: "unauthorized" }, 401);
+    }
+
+    // 令牌签名和 expiresAt 用同一个 now，避免跨毫秒导致客户端拿到的过期时间和令牌内不一致。
+    const now = Date.now();
+    return c.json({ token: createSessionCookieValue(appPassword, now), expiresAt: now + SESSION_TTL_MS });
+  });
+
   const auth = ingestTokenAuth(ingestToken);
   app.use("/api/ingest", auth);
   app.use("/api/ingest/*", auth);

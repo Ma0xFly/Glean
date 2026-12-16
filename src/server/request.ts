@@ -32,10 +32,11 @@ export function isServerPath(pathname: string): boolean {
 
 const AUTH_EXEMPT_EXACT: Record<string, true> = {
   "/health": true,
+  "/api/auth/login": true,
   "/api/ingest": true,
 };
 
-/** 不做会话校验的路径：公开的健康检查、登录登出、静态资源，以及自带 INGEST_TOKEN 鉴权的入库接口。 */
+/** 不做会话校验的路径：公开的健康检查、App 登录换令牌、登录登出、静态资源，以及自带 INGEST_TOKEN 鉴权的入库接口。 */
 export function isAuthExemptPath(pathname: string): boolean {
   return LOGIN_PATHS.has(pathname) || AUTH_EXEMPT_EXACT[pathname] === true || pathname.startsWith("/api/ingest/") || isStaticPath(pathname);
 }

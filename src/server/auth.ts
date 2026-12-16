@@ -61,6 +61,16 @@ function parseBearerToken(header: string | undefined): string | undefined {
   return match?.[1];
 }
 
+/** App 用 Authorization: Bearer <glean_session 值> 访问接口，和 Cookie 共用签名与过期校验。 */
+export function hasValidBearerSession(
+  password: string,
+  authorization: string | null | undefined,
+  now = Date.now(),
+): boolean {
+  const value = parseBearerToken(authorization ?? undefined);
+  return value !== undefined && verifySessionCookieValue(password, value, now);
+}
+
 /** 非入库接口允许持有 INGEST_TOKEN 的脚本绕过页面会话，复用同一比较逻辑。 */
 export function bearerTokenMatches(expectedToken: string | undefined, header: string | undefined): boolean {
   return secretMatches(expectedToken, parseBearerToken(header));
