@@ -9,7 +9,8 @@
     "build",
     "reference",
     "docs",
-    "data"
+    "data",
+    "mobile"
   ],
   "compilerOptions": {
     "lib": [
