@@ -8,7 +8,7 @@ import type { ViteDevServer } from "vite";
 import { createApp } from "./app.ts";
 import { openDatabase } from "./db.ts";
 import { createModelRunner, DEFAULT_REQUEST_TIMEOUT_MS } from "./model.ts";
-import { createServerHandler, isApiPath, type WebHandler } from "./request.ts";
+import { createServerHandler, isServerPath, type WebHandler } from "./request.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 // process.loadEnvFile 而不是 --env-file：Node 22 的 --watch 收到不存在的 .env 会直接崩。
@@ -23,6 +23,10 @@ const configuredPort = Number(process.env.PORT ?? 8791);
 const PORT = Number.isInteger(configuredPort) && configuredPort >= 0 && configuredPort <= 65_535 ? configuredPort : 8791;
 const DATABASE_PATH = path.resolve(process.cwd(), process.env.DATABASE_PATH?.trim() || "data/glean.db");
 const INGEST_TOKEN = process.env.INGEST_TOKEN;
+const APP_PASSWORD = process.env.APP_PASSWORD?.trim() || undefined;
+if (!APP_PASSWORD) {
+  console.log(JSON.stringify({ level: "warn", msg: "APP_PASSWORD 未设置，页面访问不设防" }));
+}
 // 模型名和网关都从环境变量读，代码里不留真实地址或密钥；名字为空时整个 runner 不启动。
 const MAGPIE_BASE_URL = process.env.MAGPIE_BASE_URL?.trim() || "http://127.0.0.1:3425";
 const MODEL_SCREENING_NAME = process.env.MODEL_SCREENING_NAME?.trim() || "";
@@ -49,6 +53,7 @@ const db = openDatabase(DATABASE_PATH);
 const app = createApp({
   db,
   ingestToken: INGEST_TOKEN,
+  appPassword: APP_PASSWORD,
   staticRoot: IS_PRODUCTION ? path.join(ROOT, "build/client") : undefined,
 });
 const modelRunner =
@@ -66,12 +71,12 @@ const modelRunner =
     : undefined;
 modelRunner?.start();
 
-const nodeHandler = getRequestListener(createServerHandler(app, web));
+const nodeHandler = getRequestListener(createServerHandler(app, web, APP_PASSWORD));
 
 if (vite) {
   httpServer.on("request", (req, res) => {
     const pathname = (req.url ?? "/").split("?")[0]!;
-    if (isApiPath(pathname)) {
+    if (isServerPath(pathname)) {
       void nodeHandler(req, res);
       return;
     }
