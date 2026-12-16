@@ -7,6 +7,20 @@ const NO_AUTH_TOKEN = "__none__";
 
 export type FeedView = "fresh" | "liked" | "saved" | "rejected";
 
+export type FeedbackVerdict = "up" | "down";
+
+export interface FeedFeedback {
+  verdict: FeedbackVerdict;
+  reason: string | null;
+  createdAt: string;
+}
+
+/** 与服务端 feedback.ts 的上限保持一致，输入框 maxLength 同样用它。 */
+export const FEEDBACK_REASON_MAX_LENGTH = 1000;
+
+/** 与服务端 normalizeSearchQuery 的截断上限一致。 */
+export const SEARCH_QUERY_MAX_LENGTH = 100;
+
 export interface FeedTag {
   id: number;
   name: string;
@@ -36,6 +50,7 @@ export interface FeedItem {
 export interface FeedItemDetail extends FeedItem {
   content: string | null;
   transcript: string | null;
+  feedback: FeedFeedback | null;
   judgment: { highlights: string | null } | null;
   rejectionReason: string | null;
   rejectionDetail: string | null;
@@ -210,4 +225,26 @@ export async function fetchItem(id: number): Promise<FeedItemDetail> {
 
 export async function markRead(id: number): Promise<void> {
   await request<{ itemId: number; read: boolean }>(`/api/items/${id}/read`, { method: "POST" });
+}
+
+export async function toggleBookmark(id: number): Promise<boolean> {
+  const data = await request<{ itemId: number; bookmarked: boolean }>(`/api/items/${id}/bookmark`, {
+    method: "POST",
+  });
+  return data.bookmarked;
+}
+
+export async function saveFeedback(
+  id: number,
+  verdict: FeedbackVerdict,
+  reason: string,
+): Promise<FeedFeedback> {
+  const trimmed = reason.trim();
+  // 空原因不传字段；服务端会把去空白后的空串落成 null。
+  const body = trimmed ? { verdict, reason: trimmed } : { verdict };
+  const data = await request<{ feedback: FeedFeedback }>(`/api/items/${id}/feedback`, {
+    method: "POST",
+    body,
+  });
+  return data.feedback;
 }

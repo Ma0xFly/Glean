@@ -8,10 +8,18 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { fetchItem, type FeedItemDetail } from "../../src/api";
+import {
+  FEEDBACK_REASON_MAX_LENGTH,
+  fetchItem,
+  saveFeedback,
+  toggleBookmark,
+  type FeedItemDetail,
+  type FeedbackVerdict,
+} from "../../src/api";
 import { ErrorRetry } from "../../src/components/ErrorRetry";
 import { ItemMeta } from "../../src/components/ItemMeta";
 import { openItemUrl } from "../../src/deeplink";
@@ -42,6 +50,11 @@ export default function ItemDetailScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [reasonInput, setReasonInput] = useState("");
+  const [bookmarkPending, setBookmarkPending] = useState(false);
+  const [feedbackPending, setFeedbackPending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const actionsBusy = bookmarkPending || feedbackPending;
 
   useEffect(() => {
     let cancelled = false;
@@ -55,10 +68,12 @@ export default function ItemDetailScreen() {
 
       setLoading(true);
       setError(null);
+      setActionError(null);
       try {
         const detail = await fetchItem(itemId);
         if (cancelled) return;
         setItem(detail);
+        setReasonInput(detail.feedback?.reason ?? "");
         setLoading(false);
         // 详情加载成功即视为看过：本地立即置已读，服务端失败不影响页面。
         markReadOptimistically(itemId);
@@ -87,10 +102,49 @@ export default function ItemDetailScreen() {
     void openItemUrl(item.url);
   };
 
+  const handleBookmark = async () => {
+    if (!item || actionsBusy) return;
+    const previous = item.bookmarked;
+    const next = !previous;
+    setActionError(null);
+    setBookmarkPending(true);
+    // 先切本地图标，失败再回滚；服务端返回的最终状态覆盖乐观值。
+    setItem((prev) => (prev ? { ...prev, bookmarked: next } : prev));
+    try {
+      const bookmarked = await toggleBookmark(item.id);
+      setItem((prev) => (prev ? { ...prev, bookmarked } : prev));
+      void Haptics.selectionAsync().catch(() => {});
+    } catch (reason) {
+      setItem((prev) => (prev ? { ...prev, bookmarked: previous } : prev));
+      setActionError(reason instanceof Error ? reason.message : "收藏操作失败");
+    } finally {
+      setBookmarkPending(false);
+    }
+  };
+
+  const handleFeedback = async (verdict: FeedbackVerdict) => {
+    if (!item || actionsBusy) return;
+    setActionError(null);
+    setFeedbackPending(true);
+    try {
+      const saved = await saveFeedback(item.id, verdict, reasonInput);
+      setItem((prev) => (prev ? { ...prev, feedback: saved } : prev));
+      setReasonInput(saved.reason ?? "");
+      void Haptics.selectionAsync().catch(() => {});
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : "反馈提交失败");
+    } finally {
+      setFeedbackPending(false);
+    }
+  };
+
   const highlights = item?.judgment?.highlights?.trim();
   const summary = item?.summary?.trim();
   const content = item?.content?.trim();
   const transcript = item?.transcript?.trim();
+  const feedback = item?.feedback ?? null;
+  const upActive = feedback?.verdict === "up";
+  const downActive = feedback?.verdict === "down";
 
   let body;
   if (loading) {
@@ -100,7 +154,9 @@ export default function ItemDetailScreen() {
       </View>
     );
   } else if (error || !item) {
-    body = <ErrorRetry message={error ?? "条目不存在"} onRetry={() => setReloadKey((value) => value + 1)} />;
+    body = (
+      <ErrorRetry message={error ?? "条目不存在"} onRetry={() => setReloadKey((value) => value + 1)} />
+    );
   } else {
     body = (
       <ScrollView
@@ -132,6 +188,103 @@ export default function ItemDetailScreen() {
           </View>
         ) : null}
 
+        <View
+          style={[styles.feedbackPanel, { backgroundColor: colors.card, borderColor: colors.line }]}
+        >
+          <Text style={[styles.feedbackTitle, { color: colors.text }]}>你的反馈</Text>
+          {feedback ? (
+            <Text
+              testID="feedback-status"
+              style={[
+                styles.feedbackStatus,
+                { color: feedback.verdict === "up" ? colors.accent : colors.danger },
+              ]}
+              numberOfLines={2}
+            >
+              {`已反馈：${feedback.verdict === "up" ? "👍 有用" : "👎 没用"} · ${
+                feedback.reason ? `原因：${feedback.reason}` : "未写原因"
+              }`}
+            </Text>
+          ) : (
+            <Text style={[styles.feedbackHint, { color: colors.muted }]}>
+              点 👍 进入精选，点 👎 归入落选列表；原因可以不填。
+            </Text>
+          )}
+
+          <TextInput
+            testID="feedback-reason"
+            value={reasonInput}
+            onChangeText={setReasonInput}
+            placeholder="写一句原因（可空）"
+            placeholderTextColor={colors.muted}
+            multiline
+            maxLength={FEEDBACK_REASON_MAX_LENGTH}
+            editable={!actionsBusy}
+            style={[
+              styles.reasonInput,
+              { color: colors.text, backgroundColor: colors.bg, borderColor: colors.line },
+            ]}
+            textAlignVertical="top"
+            accessibilityLabel="反馈原因"
+          />
+
+          <View style={styles.feedbackButtons}>
+            <Pressable
+              testID="feedback-up"
+              onPress={() => void handleFeedback("up")}
+              disabled={actionsBusy}
+              style={({ pressed }) => [
+                styles.verdictButton,
+                {
+                  borderColor: upActive ? colors.accent : colors.line,
+                  backgroundColor: upActive ? colors.accentSoft : colors.bg,
+                  opacity: actionsBusy ? 0.55 : pressed ? 0.8 : 1,
+                },
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="👍 有用"
+              accessibilityState={{ selected: upActive, disabled: actionsBusy }}
+            >
+              <Text
+                style={[
+                  styles.verdictText,
+                  { color: upActive ? colors.accent : colors.text, fontWeight: upActive ? "700" : "500" },
+                ]}
+              >
+                👍 有用
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="feedback-down"
+              onPress={() => void handleFeedback("down")}
+              disabled={actionsBusy}
+              style={({ pressed }) => [
+                styles.verdictButton,
+                {
+                  borderColor: downActive ? colors.accent : colors.line,
+                  backgroundColor: downActive ? colors.accentSoft : colors.bg,
+                  opacity: actionsBusy ? 0.55 : pressed ? 0.8 : 1,
+                },
+              ]}
+              accessibilityRole="button"
+              accessibilityLabel="👎 没用"
+              accessibilityState={{ selected: downActive, disabled: actionsBusy }}
+            >
+              <Text
+                style={[
+                  styles.verdictText,
+                  {
+                    color: downActive ? colors.accent : colors.text,
+                    fontWeight: downActive ? "700" : "500",
+                  },
+                ]}
+              >
+                👎 没用
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+
         {highlights ? <DetailSection title="要点" text={highlights} /> : null}
         {summary ? <DetailSection title="摘要" text={summary} /> : null}
         {content ? <DetailSection title="正文" text={content} /> : null}
@@ -139,12 +292,6 @@ export default function ItemDetailScreen() {
         {!highlights && !summary && !content && !transcript ? (
           <Text style={[styles.placeholderText, { color: colors.muted }]}>暂无摘要与正文</Text>
         ) : null}
-
-        <View style={[styles.footer, { borderTopColor: colors.line }]}>
-          <Text style={[styles.placeholderText, { color: colors.muted }]}>
-            反馈与收藏将在下一阶段提供
-          </Text>
-        </View>
       </ScrollView>
     );
   }
@@ -154,14 +301,45 @@ export default function ItemDetailScreen() {
       <View style={[styles.topBar, { paddingTop: insets.top + 4, backgroundColor: colors.bg }]}>
         <Pressable
           onPress={goBack}
-          style={styles.backButton}
+          style={styles.iconButton}
           accessibilityRole="button"
           accessibilityLabel="返回"
           hitSlop={4}
         >
           <Ionicons name="chevron-back" size={26} color={colors.text} />
         </Pressable>
+        {item ? (
+          <Pressable
+            testID="bookmark-button"
+            onPress={() => void handleBookmark()}
+            disabled={actionsBusy}
+            style={[styles.iconButton, { opacity: actionsBusy ? 0.55 : 1 }]}
+            accessibilityRole="button"
+            accessibilityLabel={item.bookmarked ? "取消收藏" : "收藏"}
+            accessibilityState={{ selected: item.bookmarked, disabled: actionsBusy }}
+            hitSlop={4}
+          >
+            <Ionicons
+              name={item.bookmarked ? "bookmark" : "bookmark-outline"}
+              size={24}
+              color={item.bookmarked ? colors.accent : colors.text}
+            />
+          </Pressable>
+        ) : null}
       </View>
+
+      {actionError ? (
+        <View style={[styles.actionErrorBanner, { backgroundColor: colors.card, borderColor: colors.line }]}>
+          <Text
+            testID="action-error"
+            style={[styles.actionErrorText, { color: colors.danger }]}
+            accessibilityLiveRegion="polite"
+          >
+            {actionError}
+          </Text>
+        </View>
+      ) : null}
+
       {body}
     </View>
   );
@@ -172,15 +350,30 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   topBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     paddingHorizontal: 8,
     paddingBottom: 4,
   },
-  backButton: {
+  iconButton: {
     width: 44,
     height: 44,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 22,
+  },
+  actionErrorBanner: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  actionErrorText: {
+    fontSize: 13,
+    lineHeight: 19,
   },
   content: {
     paddingHorizontal: 16,
@@ -215,6 +408,53 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 23,
   },
+  feedbackPanel: {
+    marginTop: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 14,
+  },
+  feedbackTitle: {
+    fontSize: 13,
+    fontWeight: "700",
+    marginBottom: 6,
+  },
+  feedbackStatus: {
+    fontSize: 13,
+    lineHeight: 19,
+    fontWeight: "500",
+    marginBottom: 8,
+  },
+  feedbackHint: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    marginBottom: 8,
+  },
+  reasonInput: {
+    minHeight: 64,
+    borderRadius: 10,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 14.5,
+    lineHeight: 20,
+    marginBottom: 10,
+  },
+  feedbackButtons: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  verdictButton: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  verdictText: {
+    fontSize: 15,
+  },
   section: {
     marginTop: 20,
   },
@@ -231,11 +471,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     textAlign: "center",
     marginTop: 20,
-  },
-  footer: {
-    marginTop: 28,
-    paddingTop: 18,
-    borderTopWidth: StyleSheet.hairlineWidth,
   },
   center: {
     flex: 1,

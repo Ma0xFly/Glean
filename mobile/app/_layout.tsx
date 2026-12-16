@@ -1,5 +1,6 @@
 import { router } from "expo-router";
 import { Stack } from "expo-router/stack";
+import { NavigationBar } from "expo-navigation-bar";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useMemo } from "react";
 import { useColorScheme } from "react-native";
@@ -18,6 +19,7 @@ function RootNavigator() {
   return (
     <>
       <StatusBar style={isDark ? "light" : "dark"} />
+      <NavigationBar style="auto" />
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bg } }}>
         <Stack.Screen name="login" />
         <Stack.Screen name="(tabs)" />
