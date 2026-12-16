@@ -52,6 +52,12 @@
                   "data": {
                     "scheme": "twitter"
                   }
+                },
+                {
+                  "action": "VIEW",
+                  "data": {
+                    "scheme": "weixin"
+                  }
                 }
               ]
             }

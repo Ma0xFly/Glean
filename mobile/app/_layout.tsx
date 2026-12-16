@@ -24,6 +24,7 @@ function RootNavigator() {
         <Stack.Screen name="login" />
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="item/[id]" />
+        <Stack.Screen name="reader" />
       </Stack>
     </>
   );
