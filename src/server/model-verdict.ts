@@ -200,7 +200,10 @@ export function readModelVerdicts(
     .prepare(`SELECT id, published_at, first_seen_at FROM items WHERE id IN (${inClause})`)
     .all(...ids) as unknown as { id: number; published_at: string | null; first_seen_at: string }[];
   const itemTimes = new Map(itemRows.map((row) => [row.id, row]));
-  const nowMs = Date.now();
+  // 排序分含新鲜度衰减（连续时间），每次请求都会漂出不同的小数位，导致响应体的弱 ETag 永远变、
+  // 304 永远命中不了。新鲜度以天为尺度，按小时取整不影响排序与达标判断，却能让同一小时内的
+  // 响应字节完全一致；下一小时分数变化后 ETag 变，自然回落到 200 全量响应。
+  const nowMs = Math.floor(Date.now() / 3_600_000) * 3_600_000;
 
   const screeningRows = db
     .prepare(

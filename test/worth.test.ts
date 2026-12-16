@@ -321,7 +321,9 @@ test("排序分公式、同分按发布时间和 id、未知时间按入库时�
   const seven = items.find((entry) => entry.id === sevenDays)!;
   const expected = 0.7 * (3 / 6) + 0.3 * Math.exp(-7 / 14);
   assert.ok(seven.score !== null);
-  assert.ok(Math.abs(seven.score - expected) < 1e-6, `score=${seven.score}, expected=${expected}`);
+  // 排序分的时间基准按小时取整（让同一小时内的响应字节稳定、ETag 能命中 304），
+  // 与这里用「正好 7 天」算的期望最多差 1 小时的衰减量（约 5e-4），容差放到 2e-3。
+  assert.ok(Math.abs(seven.score - expected) < 2e-3, `score=${seven.score}, expected=${expected}`);
 
   const tied = items.filter((entry) => entry.id === tieOld || entry.id === tieNew);
   assert.deepEqual(
