@@ -17,7 +17,16 @@ function hostMatches(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
-/** 源平台 App 的直达 scheme；公众号没有可靠深链，和其他链接一样回落系统浏览器。 */
+/**
+ * 公众号文章在 App 内阅读页打开；第三方 App 没有可靠直达微信文章的 scheme。
+ * 其它来源（包括未知 host）仍按原逻辑走深链或系统浏览器。
+ */
+export function isWechatArticleUrl(rawUrl: string): boolean {
+  const parsed = parseUrl(rawUrl);
+  return parsed !== null && hostMatches(parsed.host, "mp.weixin.qq.com");
+}
+
+/** 源平台 App 的直达 scheme；公众号没有可靠深链，由阅读页在 App 内展示。 */
 export function buildNativeUrl(rawUrl: string): string | null {
   const parsed = parseUrl(rawUrl);
   if (!parsed) return null;
@@ -37,7 +46,7 @@ export function buildNativeUrl(rawUrl: string): string | null {
 
 /**
  * 先试源平台 App，打不开（没装 App 等）再回落原 URL 交给系统浏览器。
- * 所有异常都在这里吞掉，外链失败不能把当前页面弄崩。
+ * 所有异常都在这里吞掉，外链失败不能把当前页面弄崩；公众号文章由阅读页另行处理。
  */
 export async function openItemUrl(rawUrl: string): Promise<void> {
   const nativeUrl = buildNativeUrl(rawUrl);

@@ -2,7 +2,7 @@ import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
 import { Pressable, StyleSheet, Text } from "react-native";
 import type { FeedItem } from "../api";
-import { openItemUrl } from "../deeplink";
+import { isWechatArticleUrl, openItemUrl } from "../deeplink";
 import { rejectionReasonLabel } from "../format";
 import { markReadOptimistically, useIsRead } from "../read-state";
 import { useTheme } from "../theme";
@@ -27,6 +27,10 @@ export function FeedCard({ item }: { item: FeedItem }) {
   const openSource = () => {
     markReadOptimistically(item.id);
     tapFeedback();
+    if (isWechatArticleUrl(item.url)) {
+      router.push({ pathname: "/reader", params: { url: item.url, title: item.title } });
+      return;
+    }
     void openItemUrl(item.url);
   };
 

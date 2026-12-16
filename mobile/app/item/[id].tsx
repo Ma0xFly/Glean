@@ -22,7 +22,7 @@ import {
 } from "../../src/api";
 import { ErrorRetry } from "../../src/components/ErrorRetry";
 import { ItemMeta } from "../../src/components/ItemMeta";
-import { openItemUrl } from "../../src/deeplink";
+import { isWechatArticleUrl, openItemUrl } from "../../src/deeplink";
 import { markReadOptimistically } from "../../src/read-state";
 import { useTheme } from "../../src/theme";
 
@@ -146,6 +146,10 @@ export default function ItemDetailScreen() {
     if (!item) return;
     markReadOptimistically(item.id);
     void Haptics.selectionAsync().catch(() => {});
+    if (isWechatArticleUrl(item.url)) {
+      router.push({ pathname: "/reader", params: { url: item.url, title: item.title } });
+      return;
+    }
     void openItemUrl(item.url);
   };
 
