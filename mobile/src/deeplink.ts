@@ -89,11 +89,13 @@ async function openItemUrl(rawUrl: string): Promise<void> {
   }
 }
 
-/** 列表标题和详情页的统一外链入口：公众号进 App 内阅读页，其余走深链/浏览器。 */
+/** 列表标题和详情页的统一外链入口：公众号先去阅读页并自动跳微信，其余走深链/浏览器。 */
 export async function openItemSource(item: { url: string; title: string }): Promise<void> {
   try {
     if (isWechatArticleUrl(item.url)) {
-      router.push({ pathname: "/reader", params: { url: item.url, title: item.title } });
+      // auto=wechat：阅读页加载完文章后自动走页面自带的「前往微信」票据跳进微信；
+      // 失败时留在阅读页（可手动看或菜单里重试）。
+      router.push({ pathname: "/reader", params: { url: item.url, title: item.title, auto: "wechat" } });
       return;
     }
     await openItemUrl(item.url);

@@ -33,18 +33,34 @@ const WECHAT_JUMP_SCRIPT = `(function () {
   function post(ok) {
     try { window.ReactNativeWebView.postMessage(JSON.stringify({ type: "glean:wechat-jump", ok: ok })); } catch (e) {}
   }
-  try {
+  function findGo() {
+    var btns = Array.prototype.slice.call(document.querySelectorAll(".weui-dialog__btn"));
+    return btns.filter(function (b) { return (b.textContent || "").indexOf("前往") >= 0; })[0] || document.querySelector(".weui-dialog__btn_primary");
+  }
+  var rounds = 0;
+  function attempt() {
     var el = document.querySelector("#js_name") || document.querySelector("#profileBt a");
-    if (!el) { post(false); return; }
+    if (!el) {
+      rounds += 1;
+      if (rounds < 25) { setTimeout(attempt, 200); return; } // 页面还没渲染好/脚本未就绪，等最多 5 秒
+      post(false);
+      return;
+    }
     el.click();
-    var tries = 0;
+    var waited = 0;
     var timer = setInterval(function () {
-      var btns = Array.prototype.slice.call(document.querySelectorAll(".weui-dialog__btn"));
-      var go = btns.filter(function (b) { return (b.textContent || "").indexOf("前往") >= 0; })[0] || document.querySelector(".weui-dialog__btn_primary");
+      var go = findGo();
       if (go) { clearInterval(timer); go.click(); post(true); return; }
-      if (++tries >= 12) { clearInterval(timer); post(false); }
+      waited += 1;
+      if (waited >= 12) { // 弹窗 1.8 秒没出来：可能点击时页面脚本还没绑定，再点几次
+        clearInterval(timer);
+        rounds += 1;
+        if (rounds < 4) setTimeout(attempt, 200);
+        else post(false);
+      }
     }, 150);
-  } catch (e) { post(false); }
+  }
+  attempt();
 })(); true;`;
 
 type WebViewHandle = { injectJavaScript: (code: string) => void };
@@ -95,9 +111,11 @@ export default function ReaderScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
-  const params = useLocalSearchParams<{ url?: string | string[]; title?: string | string[] }>();
+  const params = useLocalSearchParams<{ url?: string | string[]; title?: string | string[]; auto?: string | string[] }>();
   const rawUrl = Array.isArray(params.url) ? params.url[0] : params.url;
   const rawTitle = Array.isArray(params.title) ? params.title[0] : params.title;
+  const rawAuto = Array.isArray(params.auto) ? params.auto[0] : params.auto;
+  const autoJump = rawAuto === "wechat";
   const trimmedUrl = rawUrl?.trim() ?? "";
   const url = trimmedUrl && isHttpUrl(trimmedUrl) ? trimmedUrl : null;
   const title = rawTitle?.trim() || "公众号文章";
@@ -108,11 +126,17 @@ export default function ReaderScreen() {
   const [reloadKey, setReloadKey] = useState(0);
   const webRef = useRef<WebViewHandle | null>(null);
   const previousUrlRef = useRef<string | null>(url);
+  const autoDoneRef = useRef(false);
+  const autoInFlightRef = useRef(false);
+  const autoTriedRef = useRef(false);
 
   useEffect(() => {
     // 同一个阅读页实例收到新的 url（如系统分享/deep link 复用路由）时，清掉旧错误并重新加载。
     if (previousUrlRef.current === url) return;
     previousUrlRef.current = url;
+    autoDoneRef.current = false;
+    autoInFlightRef.current = false;
+    autoTriedRef.current = false;
     setMenuOpen(false);
     setError(url ? null : "缺少有效的文章链接");
     setLoading(url !== null);
@@ -170,6 +194,18 @@ export default function ReaderScreen() {
       await copyAndOpenWechat();
       return;
     }
+    autoTriedRef.current = false;
+    webRef.current.injectJavaScript(WECHAT_JUMP_SCRIPT);
+  };
+
+  // 点标题进阅读页（auto=wechat）时自动跳微信：每次页面加载完都试（文章页可能先跳一次 URL；
+  // 脚本自己会等元素、重试点击），直到成功或重试次数用尽；失败就留在阅读页直接看（提示一句）。
+  const handleLoadEnd = () => {
+    setLoading(false);
+    if (!autoJump || autoDoneRef.current || autoInFlightRef.current) return;
+    if (!webRef.current) return;
+    autoInFlightRef.current = true;
+    autoTriedRef.current = true;
     webRef.current.injectJavaScript(WECHAT_JUMP_SCRIPT);
   };
 
@@ -261,14 +297,22 @@ export default function ReaderScreen() {
                 try {
                   const msg = JSON.parse(event.nativeEvent.data) as { type?: string; ok?: boolean };
                   if (msg?.type !== "glean:wechat-jump") return;
-                  if (msg.ok) notify("已交给微信打开");
+                  const wasAuto = autoTriedRef.current;
+                  autoTriedRef.current = false;
+                  autoInFlightRef.current = false;
+                  if (msg.ok) {
+                    autoDoneRef.current = true;
+                    if (!wasAuto) notify("已交给微信打开");
+                    return;
+                  }
+                  if (wasAuto) notify("未能自动跳微信，已在阅读页打开");
                   else void copyAndOpenWechat();
                 } catch {
                   // 站点自己的 postMessage，忽略。
                 }
               }}
               onLoadStart={() => setLoading(true)}
-              onLoadEnd={() => setLoading(false)}
+              onLoadEnd={handleLoadEnd}
               onError={(event) => {
                 setLoading(false);
                 setError(event.nativeEvent.description?.trim() || "网络连接失败");
