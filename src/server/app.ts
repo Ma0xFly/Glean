@@ -1,7 +1,15 @@
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import type { DatabaseSync } from "node:sqlite";
-import { ingestTokenAuth } from "./auth.ts";
+import {
+  bearerTokenMatches,
+  createSessionCookieValue,
+  hasValidSession,
+  ingestTokenAuth,
+  SESSION_COOKIE_NAME,
+  SESSION_TTL_MS,
+  secretMatches,
+} from "./auth.ts";
 import { registerBookmarkRoutes } from "./bookmarks.ts";
 import { registerConfigRoutes } from "./config.server.ts";
 import { registerFeedRoutes } from "./feed.ts";
@@ -12,15 +20,86 @@ import { registerModelSettingsRoutes } from "./model-settings.ts";
 import { registerReadRoutes } from "./reads.ts";
 import { ensureRulesConsistent, registerRuleRoutes } from "./rules.ts";
 import { registerRunRoutes } from "./runs.ts";
+import { isAuthExemptPath } from "./request.ts";
 
 export interface AppOptions {
   db: DatabaseSync;
   ingestToken: string | undefined;
+  /** 设置了才启用口令登录；未设置时保持页面和接口公开。 */
+  appPassword?: string;
   /** 生产模式下由同一个进程提供 build/client；开发模式交给 Vite。 */
   staticRoot?: string;
 }
 
-export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
+/** 登录页不走 React 应用：未登录时连页面 bundle 都不该加载，内联样式足够。 */
+function renderLoginPage(showError = false): string {
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · Glean</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #faf9f6;
+    color: #202a30;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  main {
+    width: min(360px, calc(100vw - 32px));
+    padding: 32px;
+    background: #ffffff;
+    border-radius: 12px;
+    box-shadow: 0 8px 24px rgba(32, 42, 48, 0.08);
+  }
+  h1 { margin: 0 0 8px; font-size: 28px; }
+  p { margin: 0 0 24px; color: #5f6b73; }
+  .error { margin: 0 0 16px; color: #b42318; }
+  label { display: block; margin-bottom: 8px; font-weight: 600; }
+  input {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #d5d9dc;
+    border-radius: 8px;
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    width: 100%;
+    margin-top: 16px;
+    padding: 10px 12px;
+    border: 0;
+    border-radius: 8px;
+    background: #176b75;
+    color: #ffffff;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Glean</h1>
+  <p>输入口令</p>
+  ${showError ? '<p class="error" role="alert">口令不对</p>' : ""}
+  <form method="post" action="/login">
+    <label>口令</label>
+    <input type="password" name="password">
+    <button type="submit">进入</button>
+  </form>
+</main>
+</body>
+</html>`;
+}
+
+export function createApp({ db, ingestToken, appPassword, staticRoot }: AppOptions): Hono {
   const app = new Hono();
 
   // 停机期间规则可能被改过：启动时按指纹判断一次，必要时先重判全库再对外服务。
@@ -36,6 +115,48 @@ export function createApp({ db, ingestToken, staticRoot }: AppOptions): Hono {
     return c.json({ status: databaseOk ? "ok" : "error", database: databaseOk }, databaseOk ? 200 : 503);
   });
 
+  app.get("/login", (c) => {
+    // 未配置口令时登录没有意义；已有有效会话也直接回首页，避免重复登录。
+    if (!appPassword) return c.redirect("/", 302);
+    if (hasValidSession(appPassword, c.req.header("cookie"))) {
+      return c.redirect("/", 302);
+    }
+    return c.html(renderLoginPage());
+  });
+
+  app.post("/login", async (c) => {
+    if (!appPassword) return c.redirect("/", 302);
+    const body = await c.req.parseBody();
+    const password = typeof body.password === "string" ? body.password : undefined;
+    if (!secretMatches(appPassword, password)) {
+      return c.html(renderLoginPage(true), 401);
+    }
+    c.header(
+      "Set-Cookie",
+      `${SESSION_COOKIE_NAME}=${createSessionCookieValue(appPassword)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`,
+    );
+    return c.redirect("/", 303);
+  });
+
+  app.post("/logout", (c) => {
+    c.header("Set-Cookie", `${SESSION_COOKIE_NAME}=; Max-Age=0; Path=/`);
+    return c.redirect("/login", 303);
+  });
+
+  if (appPassword) {
+    // 入库接口自己校验 INGEST_TOKEN，其余 /api/* 都要求会话 Cookie；
+    // 脚本可继续用同一入库令牌调用后台接口，避免采集端和页面共用口令。
+    app.use("/api/*", async (c, next) => {
+      if (
+        !isAuthExemptPath(c.req.path) &&
+        !hasValidSession(appPassword, c.req.header("cookie")) &&
+        !bearerTokenMatches(ingestToken, c.req.header("authorization"))
+      ) {
+        return c.json({ error: "unauthorized" }, 401);
+      }
+      await next();
+    });
+  }
   const auth = ingestTokenAuth(ingestToken);
   app.use("/api/ingest", auth);
   app.use("/api/ingest/*", auth);

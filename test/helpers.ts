@@ -20,6 +20,7 @@ export interface TestServer {
 
 export interface StartTestServerOptions {
   ingestToken?: string;
+  appPassword?: string;
   web?: WebHandler;
   /** 模型网关、模型名和并发；不传就不启动 runner。 */
   model?: Omit<ModelRunnerOptions, "db">;
@@ -101,11 +102,11 @@ export async function startTestServer(options: StartTestServerOptions = {}): Pro
   const directory = options.dbPath ? null : mkdtempSync(path.join(tmpdir(), "glean-test-"));
   const dbPath = options.dbPath ?? path.join(directory!, "glean.db");
   const db = openDatabase(dbPath);
-  const app = createApp({ db, ingestToken: options.ingestToken });
+  const app = createApp({ db, ingestToken: options.ingestToken, appPassword: options.appPassword });
   const web = options.web ?? (async () => new Response("not found", { status: 404 }));
   const modelRunner = options.model ? createModelRunner({ db, ...options.model }) : undefined;
   modelRunner?.start();
-  const server = createServer(getRequestListener(createServerHandler(app, web)));
+  const server = createServer(getRequestListener(createServerHandler(app, web, options.appPassword)));
   const listening = Promise.withResolvers<void>();
   server.once("error", listening.reject);
   server.listen(0, "127.0.0.1", listening.resolve);
