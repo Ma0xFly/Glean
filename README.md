@@ -198,8 +198,6 @@ cd android && ./gradlew assembleRelease
 - [`docs/方案-流畅与体验.md`](docs/方案-流畅与体验.md) — 性能实测与优化方案（含数据与方法）
 - [`docs/方案-手机App.md`](docs/方案-手机App.md) — 手机 App 方案
 - `docs/调研-*.md` — 选型与信源调研
-- [`docs/adr/`](docs/adr/) — 决策记录
-- [`AGENTS.md`](AGENTS.md) — 开发约定
 
 ## 许可
 

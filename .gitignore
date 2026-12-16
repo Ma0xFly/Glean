@@ -7,6 +7,11 @@ __pycache__/
 .task/
 reference/
 
+# 开发工作流（agent skills）的配套文件不进仓库
+AGENTS.md
+docs/adr/
+docs/agents/
+
 # 依赖、构建产物、类型生成文件和本地数据库都不进仓库
 node_modules/
 build/
