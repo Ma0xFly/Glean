@@ -11,21 +11,17 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { fetchFeed, type FeedItem, type FeedView } from "../api";
+import { FEED_VIEW_COPY } from "../feed-views";
 import { groupByBeijingDay } from "../format";
 import { useTheme } from "../theme";
+import { ErrorRetry } from "./ErrorRetry";
 import { FeedCard } from "./FeedCard";
 
-const EMPTY_TEXT: Record<FeedView, string> = {
-  fresh: "还没有情报",
-  liked: "还没有精选条目",
-  saved: "还没有收藏的条目",
-  rejected: "还没有落选条目",
-};
-
 /** 四个 Tab 共用：只有 view 不同，其余加载、分组、错误与空态行为一致。 */
-export function FeedScreen({ view, title }: { view: FeedView; title: string }) {
+export function FeedScreen({ view }: { view: FeedView }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const { title, emptyText } = FEED_VIEW_COPY[view];
   const [items, setItems] = useState<FeedItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -95,19 +91,7 @@ export function FeedScreen({ view, title }: { view: FeedView; title: string }) {
       </View>
     );
   } else if (error && items.length === 0) {
-    body = (
-      <View style={styles.center}>
-        <Text style={[styles.errorText, { color: colors.muted }]}>{error}</Text>
-        <Pressable
-          onPress={() => void load("initial")}
-          style={[styles.retryButton, { borderColor: colors.accent }]}
-          accessibilityRole="button"
-          accessibilityLabel="重试"
-        >
-          <Text style={[styles.retryText, { color: colors.accent }]}>重试</Text>
-        </Pressable>
-      </View>
-    );
+    body = <ErrorRetry message={error} onRetry={() => void load("initial")} />;
   } else {
     body = (
       <SectionList
@@ -137,7 +121,7 @@ export function FeedScreen({ view, title }: { view: FeedView; title: string }) {
         }
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={[styles.emptyText, { color: colors.muted }]}>{EMPTY_TEXT[view]}</Text>
+            <Text style={[styles.emptyText, { color: colors.muted }]}>{emptyText}</Text>
           </View>
         }
         refreshControl={
@@ -219,15 +203,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
     textAlign: "center",
-  },
-  retryButton: {
-    minWidth: 104,
-    minHeight: 44,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 10,
-    borderWidth: 1,
-    paddingHorizontal: 18,
   },
   retryText: {
     fontSize: 15,

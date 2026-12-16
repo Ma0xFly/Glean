@@ -1,10 +1,10 @@
 import * as Haptics from "expo-haptics";
 import { useRouter } from "expo-router";
 import { Pressable, StyleSheet, Text } from "react-native";
-import { markRead, type FeedItem } from "../api";
+import type { FeedItem } from "../api";
 import { openItemUrl } from "../deeplink";
 import { rejectionReasonLabel } from "../format";
-import { markReadLocal, useIsRead } from "../read-state";
+import { markReadOptimistically, useIsRead } from "../read-state";
 import { useTheme } from "../theme";
 import { ItemMeta } from "./ItemMeta";
 
@@ -25,8 +25,7 @@ export function FeedCard({ item }: { item: FeedItem }) {
 
   // 标题外链不经详情页：先本地置已读让底色立刻变化，再异步落库，失败不回滚。
   const openSource = () => {
-    markReadLocal(item.id);
-    void markRead(item.id).catch(() => {});
+    markReadOptimistically(item.id);
     tapFeedback();
     void openItemUrl(item.url);
   };
@@ -56,12 +55,7 @@ export function FeedCard({ item }: { item: FeedItem }) {
         </Text>
       </Pressable>
 
-      <ItemMeta
-        source={item.source}
-        author={item.author}
-        publishedAt={item.publishedAt}
-        score={item.score}
-      />
+      <ItemMeta item={item} />
 
       {item.recommendation ? (
         <Text style={[styles.recommendation, { color: colors.muted }]} numberOfLines={2}>

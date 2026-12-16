@@ -11,10 +11,11 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { fetchItem, markRead, type FeedItemDetail } from "../../src/api";
+import { fetchItem, type FeedItemDetail } from "../../src/api";
+import { ErrorRetry } from "../../src/components/ErrorRetry";
 import { ItemMeta } from "../../src/components/ItemMeta";
 import { openItemUrl } from "../../src/deeplink";
-import { markReadLocal } from "../../src/read-state";
+import { markReadOptimistically } from "../../src/read-state";
 import { useTheme } from "../../src/theme";
 
 function DetailSection({ title, text }: { title: string; text: string }) {
@@ -60,8 +61,7 @@ export default function ItemDetailScreen() {
         setItem(detail);
         setLoading(false);
         // 详情加载成功即视为看过：本地立即置已读，服务端失败不影响页面。
-        markReadLocal(itemId);
-        void markRead(itemId).catch(() => {});
+        markReadOptimistically(itemId);
       } catch (reason) {
         if (cancelled) return;
         setError(reason instanceof Error ? reason.message : "加载失败");
@@ -82,8 +82,7 @@ export default function ItemDetailScreen() {
 
   const openSource = () => {
     if (!item) return;
-    markReadLocal(item.id);
-    void markRead(item.id).catch(() => {});
+    markReadOptimistically(item.id);
     void Haptics.selectionAsync().catch(() => {});
     void openItemUrl(item.url);
   };
@@ -101,19 +100,7 @@ export default function ItemDetailScreen() {
       </View>
     );
   } else if (error || !item) {
-    body = (
-      <View style={styles.center}>
-        <Text style={[styles.errorText, { color: colors.muted }]}>{error ?? "条目不存在"}</Text>
-        <Pressable
-          onPress={() => setReloadKey((value) => value + 1)}
-          style={[styles.retryButton, { borderColor: colors.accent }]}
-          accessibilityRole="button"
-          accessibilityLabel="重试"
-        >
-          <Text style={[styles.retryText, { color: colors.accent }]}>重试</Text>
-        </Pressable>
-      </View>
-    );
+    body = <ErrorRetry message={error ?? "条目不存在"} onRetry={() => setReloadKey((value) => value + 1)} />;
   } else {
     body = (
       <ScrollView
@@ -129,13 +116,7 @@ export default function ItemDetailScreen() {
           <Text style={[styles.title, { color: colors.text }]}>{item.title}</Text>
         </Pressable>
 
-        <ItemMeta
-          source={item.source}
-          author={item.author}
-          publishedAt={item.publishedAt}
-          score={item.score}
-          style={styles.meta}
-        />
+        <ItemMeta item={item} style={styles.meta} />
 
         {item.recommendation ? (
           <View
@@ -260,24 +241,5 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 24,
-    gap: 12,
-  },
-  errorText: {
-    fontSize: 14,
-    textAlign: "center",
-  },
-  retryButton: {
-    minWidth: 104,
-    minHeight: 44,
-    alignItems: "center",
-    justifyContent: "center",
-    borderRadius: 10,
-    borderWidth: 1,
-    paddingHorizontal: 18,
-  },
-  retryText: {
-    fontSize: 15,
-    fontWeight: "600",
   },
 });

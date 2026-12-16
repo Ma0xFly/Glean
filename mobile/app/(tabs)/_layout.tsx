@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, View } from "react-native";
 import type { ColorValue } from "react-native";
 import { hasSession } from "../../src/api";
+import { FEED_VIEW_COPY } from "../../src/feed-views";
 import { useTheme } from "../../src/theme";
 
 type IoniconName = React.ComponentProps<typeof Ionicons>["name"];
@@ -73,19 +74,31 @@ export default function TabsLayout() {
     >
       <Tabs.Screen
         name="index"
-        options={{ title: "情报", tabBarIcon: tabIcon("newspaper", "newspaper-outline", colors.accent) }}
+        options={{
+          title: FEED_VIEW_COPY.fresh.title,
+          tabBarIcon: tabIcon("newspaper", "newspaper-outline", colors.accent),
+        }}
       />
       <Tabs.Screen
         name="worth"
-        options={{ title: "精选", tabBarIcon: tabIcon("star", "star-outline", colors.accent) }}
+        options={{
+          title: FEED_VIEW_COPY.liked.title,
+          tabBarIcon: tabIcon("star", "star-outline", colors.accent),
+        }}
       />
       <Tabs.Screen
         name="saved"
-        options={{ title: "稍后读", tabBarIcon: tabIcon("bookmark", "bookmark-outline", colors.accent) }}
+        options={{
+          title: FEED_VIEW_COPY.saved.title,
+          tabBarIcon: tabIcon("bookmark", "bookmark-outline", colors.accent),
+        }}
       />
       <Tabs.Screen
         name="rejected"
-        options={{ title: "落选", tabBarIcon: tabIcon("archive", "archive-outline", colors.accent) }}
+        options={{
+          title: FEED_VIEW_COPY.rejected.title,
+          tabBarIcon: tabIcon("archive", "archive-outline", colors.accent),
+        }}
       />
     </Tabs>
   );
