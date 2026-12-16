@@ -107,7 +107,7 @@ function topicHref(basePath: string, search: string, topicId: number | null): st
 function SidebarLink({ entry }: { entry: NavEntry }) {
   const Icon = entry.icon;
   return (
-    <NavLink to={entry.to} end={entry.end} prefetch="intent" className={({ isActive }) => navItemClass(isActive)}>
+    <NavLink to={entry.to} end={entry.end} prefetch="intent" viewTransition className={({ isActive }) => navItemClass(isActive)}>
       {({ isActive }) => (
         <>
           <span className={`flex w-[20px] shrink-0 justify-center ${isActive ? "text-accent" : ""}`}>
@@ -148,6 +148,7 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
             <Link
               to={topicHref(basePath, search, null)}
               prefetch="intent"
+              viewTransition
               aria-current={allTopics ? "page" : undefined}
               className={navItemClass(allTopics)}
             >
@@ -161,6 +162,7 @@ function Sidebar({ topics }: { topics: FeedTopic[] }) {
                   key={topic.id}
                   to={topicHref(basePath, search, topic.id)}
                   prefetch="intent"
+                  viewTransition
                   aria-current={active ? "page" : undefined}
                   className={navItemClass(active)}
                 >
@@ -212,6 +214,7 @@ function TabBar() {
               to={tab.to}
               end={tab.end}
               prefetch="intent"
+              viewTransition
               className={({ isActive }) =>
                 `flex flex-col items-center justify-center gap-[2px] text-[10.5px] transition-colors ${
                   isActive ? "font-semibold text-accent" : "text-ink-3 active:text-ink"
@@ -245,7 +248,7 @@ export function PhoneBar({ back, title, leading, actions }: PhoneBarProps) {
       <div className="grid h-[var(--bar-h)] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center">
         <div className="flex min-w-0 items-center">
           {back ? (
-            <Link to={back.to} className="flex h-11 min-w-11 items-center pl-1 pr-2 text-[15px] text-accent active:opacity-50">
+            <Link to={back.to} viewTransition className="flex h-11 min-w-11 items-center pl-1 pr-2 text-[15px] text-accent active:opacity-50">
               <IconChevronLeft size={24} />
               <span className="max-w-[7em] truncate">{back.label}</span>
             </Link>

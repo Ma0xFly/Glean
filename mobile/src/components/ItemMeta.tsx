@@ -2,7 +2,7 @@ import { StyleSheet, Text, View } from "react-native";
 import type { StyleProp, TextStyle } from "react-native";
 import type { FeedItem } from "../api";
 import { formatTime, scorePercent, sourceLabel } from "../format";
-import { useTheme } from "../theme";
+import { fontSizes, useTheme } from "../theme";
 import { ScoreBadge } from "./ScoreBadge";
 
 interface ItemMetaProps {
@@ -37,7 +37,7 @@ const styles = StyleSheet.create({
   },
   meta: {
     flexShrink: 1,
-    fontSize: 12,
+    fontSize: fontSizes.meta,
     lineHeight: 18,
   },
 });

@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
-import { Links, Meta, Outlet, Scripts, ScrollRestoration, useLoaderData, useLocation } from "react-router";
+import { isRouteErrorResponse, Links, Link, Meta, Outlet, Scripts, ScrollRestoration, useLoaderData, useLocation, useRouteError } from "react-router";
 import { getDatabase } from "../src/server/database.ts";
 import { readFeedTopics } from "../src/server/feed.ts";
 import { SiteShell } from "./components/shell/SiteShell";
+import { buttonClass } from "./components/ui/Controls";
+import { EmptyState } from "./components/ui/Page";
 import { APPEARANCE_BOOT_SCRIPT } from "./components/theme";
 import "./app.css";
 
@@ -35,6 +37,29 @@ export function Layout({ children }: { children: ReactNode }) {
         <Scripts />
       </body>
     </html>
+  );
+}
+
+/** 根路由兜底错误页：任何 loader/组件抛错时也给出插画、说明和回首页入口，而不是空白页。 */
+export function ErrorBoundary() {
+  const error = useRouteError();
+  const notFound = isRouteErrorResponse(error) && error.status === 404;
+  return (
+    <main id="main" className="mx-auto flex min-h-dvh w-full max-w-[560px] items-center px-4 py-10">
+      <div className="card w-full">
+        <EmptyState
+          eyebrow={notFound ? "404" : "出错了"}
+          title={notFound ? "页面不存在" : "页面没能打开"}
+          action={
+            <Link to="/" reloadDocument className={buttonClass("primary")}>
+              回到首页
+            </Link>
+          }
+        >
+          {notFound ? "地址可能写错了，或者内容已经被移除。" : "稍后再试，或者回到首页看看情报。"}
+        </EmptyState>
+      </div>
+    </main>
   );
 }
 

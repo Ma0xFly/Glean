@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
-import { Form, Link } from "react-router";
+import { Form, Link, useLocation } from "react-router";
 import { SEARCH_QUERY_MAX_LENGTH, type FeedItem, type FeedTopic } from "../../../src/server/feed.ts";
 import { IconCheck, IconChevronRight, IconClose } from "../icons";
 import { buttonClass } from "../ui/Controls";
@@ -9,6 +9,7 @@ import {
   ItemTags,
   formatBeijingClock,
   formatBeijingTime,
+  formatCardPublishedTime,
   scorePercent,
   sourceLabel,
 } from "../../routes/feed-view";
@@ -74,7 +75,7 @@ function groupByDay<Item extends FeedItem>(items: Item[]): DayGroup<Item>[] {
 
 function DayHeader({ group }: { group: DayGroup<FeedItem> }) {
   return (
-    <div className="bleed sticky top-[var(--bar-h)] z-20 bg-bg-sunk lg:mx-0 lg:bg-bg lg:px-0">
+    <div className="bleed sticky top-[var(--bar-h)] z-20 border-b border-line-soft bg-bg-sunk supports-[backdrop-filter]:bg-bg-sunk/80 supports-[backdrop-filter]:backdrop-blur-md lg:mx-0 lg:border-b-0 lg:bg-bg lg:px-0 lg:supports-[backdrop-filter]:bg-bg/80">
       <div className="flex h-9 items-center gap-2 lg:h-11 lg:gap-3">
         <time dateTime={group.key === "unknown" ? undefined : group.key} className="text-[14px] font-bold text-ink lg:text-[18px] lg:font-semibold">
           {group.date}
@@ -92,12 +93,13 @@ function TimelineSlot({ at, children }: { at: string | null; children: ReactNode
   return (
     <li className="group/slot">
       <div className="grid grid-cols-1 lg:grid-cols-[62px_24px_minmax(0,1fr)] lg:pb-3">
-        <time dateTime={at ?? undefined} className="mono hidden pt-[18px] text-[12.5px] font-semibold leading-6 text-ink-3 lg:block">
+        <time dateTime={at ?? undefined} className="mono hidden pt-[18px] text-[12px] font-medium leading-6 text-ink-4 lg:block">
           {formatBeijingClock(at) ?? "—"}
         </time>
         <span aria-hidden="true" className="relative hidden lg:block">
-          <span className="absolute -bottom-3 left-[11px] top-[30px] w-px bg-line-strong group-last/slot:hidden" />
-          <span className="absolute left-[8px] top-[26px] size-[7px] rounded-full bg-accent shadow-[0_0_0_4px_var(--bg)] transition-transform duration-300 group-hover/slot:scale-[1.15]" />
+          {/* 线降到 50% 透明度，点缩到半径 3px，让左侧时间轴只做引导不抢卡片内容。 */}
+          <span className="absolute -bottom-3 left-[11.5px] top-[31px] w-px bg-line-strong/50 group-last/slot:hidden" />
+          <span className="absolute left-[9px] top-[27px] size-[6px] rounded-full bg-accent shadow-[0_0_0_3px_var(--bg)] transition-transform duration-[160ms] group-hover/slot:scale-[1.15]" />
         </span>
         {children}
       </div>
@@ -105,33 +107,60 @@ function TimelineSlot({ at, children }: { at: string | null; children: ReactNode
   );
 }
 
-export function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: ReactNode; badge?: ReactNode }) {
+export function FeedCard({
+  item,
+  footer,
+  badge,
+  onBookmarkChange,
+}: {
+  item: FeedItem;
+  footer?: ReactNode;
+  badge?: ReactNode;
+  onBookmarkChange?: (bookmarked: boolean) => void;
+}) {
   const publishedAt = formatBeijingTime(item.publishedAt);
+  const shortPublishedAt = formatCardPublishedTime(item.publishedAt);
   const percent = scorePercent(item.score);
   // 标题外链开新标签页，当前页不经过详情 loader；本地先记一份已读让卡片立刻换色，
   // 和父级传来的 item.read 取并集，服务端后续回流 true 时也能保持同步。
   const [locallyRead, setLocallyRead] = useState(false);
   const read = item.read || locallyRead;
+  const scoreTone =
+    percent === null
+      ? ""
+      : percent >= 75
+        ? "rounded-full bg-accent-soft px-2 text-accent"
+        : percent >= 50
+          ? "rounded-full bg-bg-sunk px-2 text-ink-3 ring-1 ring-inset ring-line-soft"
+          : "border-b border-line-strong px-1 text-ink-4";
   return (
     <article
-      className={`card-lazy relative min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4${
+      className={`card-lazy card-hover relative min-w-0 py-3.5 lg:card lg:px-[18px] lg:pb-4 lg:pt-4${
         read ? " card-read bg-read-bg hover:bg-read-bg-hover" : ""
       }`}
     >
-      <header className="flex min-h-[22px] items-center gap-2 text-[12.5px] leading-[18px] text-ink-4">
-        <span className="inline-flex h-[22px] shrink-0 items-center rounded-full bg-bg-sunk px-2 text-[11.5px] font-medium text-ink-3 ring-1 ring-inset ring-line-soft">
+      <header className="flex min-h-[22px] items-center gap-2 text-[12px] leading-[18px] text-ink-4">
+        <span className="inline-flex h-[20px] shrink-0 items-center rounded-full bg-bg-sunk px-2 text-[11px] font-medium text-ink-3 ring-1 ring-inset ring-line-soft">
           {sourceLabel(item.source)}
         </span>
         {badge ? <span className="shrink-0">{badge}</span> : null}
         <span className="min-w-0 truncate text-ink-3">{item.author ?? "作者未知"}</span>
-        <time dateTime={item.publishedAt ?? undefined} className="mono ml-auto shrink-0 text-[11.5px]">
-          {publishedAt ? `发布 ${publishedAt}` : "发布时间未知"}
+        <time
+          dateTime={item.publishedAt ?? undefined}
+          title={publishedAt ?? undefined}
+          className="ml-auto shrink-0 text-[11.5px] font-normal text-ink-4"
+        >
+          {shortPublishedAt ?? "发布时间未知"}
         </time>
       </header>
 
       {/* 整张卡片可点进详情；标题和反馈要浮在详情链接层之上，否则点不到。
           链接本身不能加 sr-only：那个类会把它变成绝对定位，铺满卡片的伪元素就只剩 1 像素。 */}
-      <Link to={`/items/${item.id}`} className="after:absolute after:inset-0 after:content-['']">
+      <Link
+        to={`/items/${item.id}`}
+        viewTransition
+        className="after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:rounded-card focus-visible:after:ring-2 focus-visible:after:ring-accent focus-visible:after:ring-offset-2 focus-visible:after:ring-offset-bg"
+      >
         <span className="sr-only">查看详情：{item.title}</span>
       </Link>
       <h3
@@ -158,28 +187,25 @@ export function FeedCard({ item, footer, badge }: { item: FeedItem; footer?: Rea
       </h3>
       {/* 只有会进候选的条目才显示「正在生成」；被规则淘汰的条目永远不会有，占位会一直挂着。 */}
       {item.recommendation ? (
-        <p className="mt-1 line-clamp-3 text-[13.5px] leading-[1.7] text-ink-3 lg:text-[14px]">{item.recommendation}</p>
+        <p className="mt-1 line-clamp-2 text-[13.5px] leading-[1.7] text-ink-3 lg:text-[14px]">{item.recommendation}</p>
       ) : item.recommendable ? (
         <p className="mt-1 text-[13.5px] leading-[1.7] text-ink-4 lg:text-[14px]">正在生成推荐理由…</p>
       ) : null}
 
       <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
         {percent !== null ? (
-          <span
-            title={`排序分 ${percent} / 100`}
-            className="num inline-flex h-[22px] shrink-0 items-center rounded-full bg-accent-soft px-2 text-[11.5px] font-semibold text-accent"
-          >
+          <span title={`排序分 ${percent} / 100`} className={`num inline-flex h-[22px] shrink-0 items-center text-[11.5px] font-semibold ${scoreTone}`}>
             {percent} 分
           </span>
         ) : null}
-        <ItemTags tags={item.tags} />
+        <ItemTags tags={item.tags} limit={2} />
         <Engagement data={item.engagement} className="ml-auto" />
       </div>
 
       {/* 整卡详情链接用伪元素铺满卡片，交互区必须抬到其上，否则收藏和反馈按钮点不到。 */}
-      <div className="relative z-10 mt-2 flex items-start justify-end gap-2">
-        {footer ? <div className="min-w-0 flex-1">{footer}</div> : null}
-        <BookmarkButton itemId={item.id} bookmarked={item.bookmarked} />
+      <div className="relative z-10 mt-2 flex items-center justify-end gap-2">
+        {footer ? <div className="min-w-0 flex-1">{footer}</div> : <div className="flex-1" />}
+        <BookmarkButton itemId={item.id} bookmarked={item.bookmarked} onChange={onBookmarkChange} />
       </div>
     </article>
   );
@@ -189,21 +215,29 @@ export function DayList<Item extends FeedItem>({
   items,
   footer,
   badge,
+  onBookmarkChange,
 }: {
   items: Item[];
   footer?: (item: Item) => ReactNode;
   badge?: (item: Item) => ReactNode;
+  onBookmarkChange?: (item: Item, bookmarked: boolean) => void;
 }) {
   const groups = groupByDay(items);
+  const location = useLocation();
   return (
-    <div>
+    <div key={`${location.pathname}${location.search}`} className="animate-list-in">
       {groups.map((group) => (
         <section key={group.key} aria-label={group.date}>
           <DayHeader group={group} />
           <ol className="divide-y divide-line-soft lg:divide-y-0 lg:pt-1">
             {group.items.map((item) => (
               <TimelineSlot key={item.id} at={item.firstSeenAt}>
-                <FeedCard item={item} footer={footer?.(item)} badge={badge?.(item)} />
+                <FeedCard
+                  item={item}
+                  footer={footer?.(item)}
+                  badge={badge?.(item)}
+                  onBookmarkChange={onBookmarkChange ? (bookmarked) => onBookmarkChange(item, bookmarked) : undefined}
+                />
               </TimelineSlot>
             ))}
           </ol>
@@ -319,7 +353,40 @@ export function usePagedFeed<Item extends FeedItem>({
     }
   };
 
-  return { items, nextCursor, loadingMore, loadMoreError, loadMore, handleFeedback };
+  const handleBookmarkChange = (item: Item, bookmarked: boolean) => {
+    // 稍后读只列收藏条目：取消收藏成功后本地移除，避免用户留在列表里看到已取消收藏的卡片。
+    if (query.view === "saved" && !bookmarked) {
+      setItems((previous) => previous.filter((entry) => entry.id !== item.id));
+    }
+  };
+
+  return { items, nextCursor, loadingMore, loadMoreError, loadMore, handleFeedback, handleBookmarkChange };
+}
+
+/** 筛选/搜索切换时的占位卡：3 张骨架，避免整块内容突然空白。 */
+export function FeedSkeleton({ count = 3 }: { count?: number }) {
+  return (
+    <div role="status" aria-live="polite" aria-busy="true" className="space-y-3 pt-3">
+      <span className="sr-only">加载中…</span>
+      {Array.from({ length: count }, (_, index) => (
+        <div key={index} aria-hidden="true" className="card-lazy rounded-card border border-line bg-surface p-4">
+          <div className="flex items-center gap-2">
+            <div className="skeleton h-5 w-12 rounded-full" />
+            <div className="skeleton h-3.5 w-16" />
+            <div className="skeleton ml-auto h-3.5 w-20" />
+          </div>
+          <div className="skeleton mt-3 h-5 w-4/5" />
+          <div className="skeleton mt-2.5 h-3.5 w-full" />
+          <div className="skeleton mt-1.5 h-3.5 w-2/3" />
+          <div className="mt-3 flex items-center gap-2">
+            <div className="skeleton h-5 w-12 rounded-full" />
+            <div className="skeleton h-5 w-14 rounded-full" />
+            <div className="skeleton ml-auto h-7 w-20 rounded-full" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 export function LoadMoreButton({
@@ -384,8 +451,9 @@ export function FilterPill({ to, active, children }: { to: string; active: boole
   return (
     <Link
       to={to}
+      viewTransition
       aria-current={active ? "page" : undefined}
-      className={`${PILL} ${
+      className={`${PILL} focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg ${
         active ? "bg-ink font-medium text-bg" : "bg-bg-sunk text-ink-3 hover:bg-bg-muted hover:text-ink"
       }`}
     >
@@ -446,7 +514,8 @@ export function SearchChip({ q, clearHref }: { q: string; clearHref: string }) {
     <Link
       to={clearHref}
       aria-label={`取消搜索：${q}`}
-      className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-[12.5px] font-medium text-accent"
+      className="inline-flex min-h-8 max-w-full shrink-0 items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-[12.5px] font-medium text-accent"
+
     >
       {/* 上限 100 字的关键词也可能很长，胶囊不能把整行撑出屏幕。 */}
       <span className="truncate">搜索：{q}</span>
@@ -455,8 +524,36 @@ export function SearchChip({ q, clearHref }: { q: string; clearHref: string }) {
   );
 }
 
+function MenuLink({
+  to,
+  active,
+  onNavigate,
+  children,
+}: {
+  to: string;
+  active: boolean;
+  onNavigate: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Link
+      to={to}
+      viewTransition
+      onClick={onNavigate}
+      aria-current={active ? "true" : undefined}
+      className={`flex min-h-9 items-center justify-between gap-2 rounded-control px-2.5 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+        active ? "bg-accent-soft font-medium text-accent" : "text-ink-2 hover:bg-bg-sunk hover:text-ink"
+      }`}
+    >
+      <span className="min-w-0 truncate">{children}</span>
+      {active ? <IconCheck size={14} className="shrink-0" /> : null}
+    </Link>
+  );
+}
+
 /**
- * 标签按主题分组：未选主题时每组标题加标签，选中主题后只留这一组。
+ * 标签收进「标签 ▾」下拉：面板里仍按主题分组，只是不再在页面上铺一整排胶囊。
+ * 用原生 details 保留无脚本键盘可达性，Esc 关闭并把焦点还给触发按钮。
  * href 由页面传入，情报/精选保留当前页，落选页还要带上原因和信源。
  */
 export function TagFilterRow({
@@ -470,58 +567,88 @@ export function TagFilterRow({
   tagId: number | null;
   href: (topicId: number | null, tagId: number | null) => string;
 }) {
-  const selected = topicId === null ? null : topics.find((topic) => topic.id === topicId) ?? null;
+  const selectedTopic = topicId === null ? null : topics.find((topic) => topic.id === topicId) ?? null;
+  const selectedTag = tagId === null ? null : topics.flatMap((topic) => topic.tags).find((tag) => tag.id === tagId) ?? null;
   const groups = topics.filter((topic) => topic.tags.length > 0);
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const close = () => detailsRef.current?.removeAttribute("open");
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      const details = detailsRef.current;
+      if (!details?.open) return;
+      if (details.contains(event.target as Node)) return;
+      close();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, []);
+
+  const summaryLabel = selectedTag ? `标签：${selectedTag.name}` : "标签";
   return (
-    <div role="group" aria-label="标签筛选" className="flex items-start gap-2 py-1">
-      <span className="shrink-0 pr-1 pt-[7px] text-[12px] text-ink-4">标签</span>
-      {topicId !== null ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <FilterPill to={href(topicId, null)} active={tagId === null}>
-            全部标签
-          </FilterPill>
-          {(selected?.tags ?? []).map((tag) => (
-            <FilterPill key={tag.id} to={href(topicId, tag.id)} active={tagId === tag.id}>
-              {tag.name}
-            </FilterPill>
-          ))}
-          {selected === null || selected.tags.length === 0 ? (
-            <span className="py-[5px] text-[12.5px] text-ink-4">这个主题还没有标签</span>
-          ) : null}
-        </div>
-      ) : (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
-          {/* 未选主题时没有「全部标签」入口，选中标签后补一个，落选页没有已选胶囊，只能靠它清除。 */}
-          {tagId !== null ? (
-            <FilterPill to={href(null, null)} active={false}>
-              全部标签
-            </FilterPill>
-          ) : null}
-          {groups.map((topic) => (
-            <div
-              key={topic.id}
-              role="group"
-              aria-label={`${topic.name} 标签`}
-              className="flex min-w-0 flex-wrap items-center gap-1.5"
-            >
-              <span className="shrink-0 pr-0.5 text-[12px] text-ink-4">{topic.name}</span>
-              {topic.tags.map((tag) => (
-                <FilterPill key={tag.id} to={href(topic.id, tag.id)} active={tagId === tag.id}>
+    <div role="group" aria-label="标签筛选" className="relative flex min-w-0 items-center gap-2 py-1">
+      <details
+        ref={detailsRef}
+        className="relative"
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || !detailsRef.current?.open) return;
+          event.preventDefault();
+          close();
+          detailsRef.current.querySelector("summary")?.focus();
+        }}
+      >
+        <summary className="inline-flex h-[30px] cursor-pointer list-none items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-[12.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg [&::-webkit-details-marker]:hidden">
+          <span className="max-w-[10em] truncate">{summaryLabel}</span>
+          <span aria-hidden="true" className="text-[10px] text-ink-4">
+            ▾
+          </span>
+        </summary>
+        <div className="absolute left-0 top-full z-30 mt-1.5 w-[min(340px,calc(100vw-32px))] rounded-panel border border-line bg-surface p-2 shadow-[var(--shadow-pop)]">
+          {topicId !== null ? (
+            <div className="flex flex-col gap-0.5">
+              <MenuLink to={href(topicId, null)} active={tagId === null} onNavigate={close}>
+                全部标签
+              </MenuLink>
+              {(selectedTopic?.tags ?? []).map((tag) => (
+                <MenuLink key={tag.id} to={href(topicId, tag.id)} active={tagId === tag.id} onNavigate={close}>
                   {tag.name}
-                </FilterPill>
+                </MenuLink>
               ))}
+              {selectedTopic === null || selectedTopic.tags.length === 0 ? (
+                <span className="px-2.5 py-2 text-[12.5px] text-ink-4">这个主题还没有标签</span>
+              ) : null}
             </div>
-          ))}
-          {groups.length === 0 ? (
-            <span className="py-[5px] text-[12.5px] text-ink-4">还没有标签</span>
-          ) : null}
+          ) : (
+            <div className="scrollbar-thin max-h-[min(60vh,340px)] space-y-2 overflow-y-auto">
+              {tagId !== null ? (
+                <MenuLink to={href(null, null)} active={false} onNavigate={close}>
+                  全部标签
+                </MenuLink>
+              ) : null}
+              {groups.map((topic) => (
+                <div key={topic.id} role="group" aria-label={`${topic.name} 标签`}>
+                  <div className="px-2.5 pb-1 pt-1 text-[11px] font-semibold text-ink-4">{topic.name}</div>
+                  <div className="flex flex-col gap-0.5">
+                    {topic.tags.map((tag) => (
+                      <MenuLink key={tag.id} to={href(topic.id, tag.id)} active={tagId === tag.id} onNavigate={close}>
+                        {tag.name}
+                      </MenuLink>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              {groups.length === 0 ? (
+                <span className="block px-2.5 py-2 text-[12.5px] text-ink-4">还没有标签</span>
+              ) : null}
+            </div>
+          )}
         </div>
-      )}
+      </details>
     </div>
   );
 }
 
-/** 桌面端只放标签；主题入口在左侧栏，避免顶部再重复一排主题胶囊。 */
+/** 桌面端：主题（全部/各主题）+ 标签下拉，不再铺一整排标签胶囊。 */
 export function FeedFilters({
   topics,
   topicId,
@@ -535,13 +662,23 @@ export function FeedFilters({
   basePath?: string;
   q?: string;
 }) {
+  const href = (nextTopicId: number | null, nextTagId: number | null) =>
+    feedHref(nextTopicId, nextTagId, basePath, q);
   return (
-    <TagFilterRow
-      topics={topics}
-      topicId={topicId}
-      tagId={tagId}
-      href={(nextTopicId, nextTagId) => feedHref(nextTopicId, nextTagId, basePath, q)}
-    />
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line-soft pb-1.5">
+      <div role="group" aria-label="主题筛选" className="flex min-w-0 flex-wrap items-center gap-1.5 py-1">
+        <span className="shrink-0 pr-1 text-[12px] text-ink-4">主题</span>
+        <FilterPill to={href(null, null)} active={topicId === null}>
+          全部
+        </FilterPill>
+        {topics.map((topic) => (
+          <FilterPill key={topic.id} to={href(topic.id, null)} active={topicId === topic.id}>
+            {topic.name}
+          </FilterPill>
+        ))}
+      </div>
+      <TagFilterRow topics={topics} topicId={topicId} tagId={tagId} href={href} />
+    </div>
   );
 }
 
@@ -565,12 +702,12 @@ export function ActiveFilterChips({
   if (!topic && !tag && !searching) return null;
 
   return (
-    <div className="flex flex-wrap gap-2 py-2.5">
+    <div className="scrollbar-none flex flex-nowrap items-center gap-2 overflow-x-auto py-2.5">
       {topic ? (
         <Link
           to={feedHref(null, null, basePath, q)}
           aria-label={`取消主题筛选：${topic.name}`}
-          className="inline-flex min-h-8 items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-[12.5px] font-medium text-accent"
+          className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-[12.5px] font-medium text-accent"
         >
           主题：{topic.name}
           <IconClose size={13} />
@@ -580,7 +717,7 @@ export function ActiveFilterChips({
         <Link
           to={feedHref(topicId, null, basePath, q)}
           aria-label={`取消标签筛选：${tag.name}`}
-          className="inline-flex min-h-8 items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-[12.5px] font-medium text-accent"
+          className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-[12.5px] font-medium text-accent"
         >
           标签：{tag.name}
           <IconClose size={13} />

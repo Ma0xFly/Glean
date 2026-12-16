@@ -74,6 +74,16 @@ const BEIJING_CLOCK = new Intl.DateTimeFormat("zh-CN", {
   hourCycle: "h23",
 });
 
+/**
+ * 列表卡片里的短时间：固定北京时区输出 MM-DD HH:mm，不读取 Date.now()，
+ * 服务端和客户端水合结果一致；完整时间放在 time 的 title 里，详情页仍用 formatBeijingTime。
+ */
+export function formatCardPublishedTime(iso: string | null): string | null {
+  const full = formatBeijingTime(iso);
+  if (!full) return null;
+  return full.slice(5);
+}
+
 /** 时间轴左侧只放时分，日期已经在分组标头上。 */
 export function formatBeijingClock(iso: string | null): string | null {
   if (!iso) return null;
@@ -169,11 +179,22 @@ export function Engagement({
   );
 }
 
-export function ItemTags({ tags, className = "" }: { tags: FeedTag[]; className?: string }) {
+export function ItemTags({
+  tags,
+  className = "",
+  limit,
+}: {
+  tags: FeedTag[];
+  className?: string;
+  /** 卡片只露前几个标签，多出的收成 +N；详情页不传，显示全部。 */
+  limit?: number;
+}) {
   if (!tags.length) return null;
+  const shown = limit === undefined ? tags : tags.slice(0, limit);
+  const hidden = limit === undefined ? [] : tags.slice(limit);
   return (
     <span className={`flex flex-wrap items-center gap-1.5 ${className}`}>
-      {tags.map((tag) => (
+      {shown.map((tag) => (
         <span
           key={tag.id}
           title={`主题：${tag.topicName}`}
@@ -182,6 +203,15 @@ export function ItemTags({ tags, className = "" }: { tags: FeedTag[]; className?
           {tag.name}
         </span>
       ))}
+      {hidden.length ? (
+        <span
+          title={`其余标签：${hidden.map((tag) => tag.name).join("、")}`}
+          aria-label={`还有 ${hidden.length} 个标签：${hidden.map((tag) => tag.name).join("、")}`}
+          className="chip border-transparent bg-bg-sunk font-medium text-ink-4"
+        >
+          +{hidden.length}
+        </span>
+      ) : null}
     </span>
   );
 }

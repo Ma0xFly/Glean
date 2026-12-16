@@ -10,8 +10,8 @@ import { markItemRead } from "../../src/server/reads.ts";
 import { BookmarkButton } from "../components/feed/BookmarkButton";
 import { PhoneBar } from "../components/shell/SiteShell";
 import { buttonClass } from "../components/ui/Controls";
-import { ReadingLayout, RailSection } from "../components/ui/Page";
-import { IconChevronLeft } from "../components/icons";
+import { EmptyState, ReadingLayout, RailSection } from "../components/ui/Page";
+import { IconChevronLeft, IconChevronRight } from "../components/icons";
 import {
   Engagement,
   ItemTags,
@@ -59,13 +59,33 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** 推荐理由和原文简介都是一段正文；没内容时用各自的占位文案。 */
-function TextSection({ title, text, missing }: { title: string; text: string | null; missing: string }) {
+/** 推荐理由和原文简介都是一段正文；推荐理由用左侧 accent 线强调，没内容时用各自占位文案。 */
+function TextSection({
+  title,
+  text,
+  missing,
+  highlight = false,
+}: {
+  title: string;
+  text: string | null;
+  missing: string;
+  highlight?: boolean;
+}) {
   return (
-    <section className="mt-6">
-      <h2 className="text-[12px] font-semibold text-accent">{title}</h2>
+    <section className={highlight ? "mt-6 border-l-[3px] border-accent bg-accent-soft/35 py-1 pl-4 pr-2" : "mt-6"}>
+      <h2
+        className={
+          highlight
+            ? "text-[11.5px] font-semibold tracking-[0.12em] text-accent"
+            : "text-[12px] font-semibold tracking-wide text-ink-3"
+        }
+      >
+        {title}
+      </h2>
       {text ? (
-        <p className="mt-2 whitespace-pre-wrap text-[15.5px] leading-[1.8] text-ink">{text}</p>
+        <p className={`mt-2 whitespace-pre-wrap leading-[1.8] ${highlight ? "text-[15.5px] text-ink" : "text-[14.5px] text-ink-3"}`}>
+          {text}
+        </p>
       ) : (
         <p className="mt-2 text-[13.5px] text-ink-4">{missing}</p>
       )}
@@ -240,6 +260,7 @@ function FeedbackPanel({ item }: { item: FeedItemDetail }) {
 export default function Item() {
   const { item } = useLoaderData<typeof loader>();
   const publishedAt = formatBeijingTime(item.publishedAt);
+  const percent = scorePercent(item.score);
   const conditions = conditionEntries(item.collectionConditions);
 
   return (
@@ -251,51 +272,75 @@ export default function Item() {
           <>
             <RailSection title="信源">
               <div className="text-[14px] font-semibold leading-snug text-ink">{sourceLabel(item.source)}</div>
-              <div className="mt-1 text-[12.5px] leading-relaxed text-ink-3">{item.author ?? "作者未知"}</div>
+              <div className="mt-3 text-[12px] text-ink-4">作者</div>
+              <div className="mt-0.5 text-[13px] leading-relaxed text-ink-2">{item.author ?? "作者未知"}</div>
               <div className="mt-3 text-[12px] text-ink-4">发布时间</div>
-              <time dateTime={item.publishedAt ?? undefined} className="mono mt-0.5 block text-[12.5px] text-ink-2">
+              <time dateTime={item.publishedAt ?? undefined} className="mt-0.5 block text-[12.5px] text-ink-2">
                 {publishedAt ?? "时间未知"}
               </time>
-            </RailSection>
-
-            <RailSection title="怎么找到的">
-              <dl className="space-y-2 text-[12.5px]">
-                <div>
-                  <dt className="text-ink-4">采集方式</dt>
-                  <dd className="mt-0.5 text-ink-2">{collectionMethodLabel(item.collectionMethod)}</dd>
-                </div>
-                <div>
-                  <dt className="text-ink-4">搜索词</dt>
-                  <dd className="mt-0.5 break-words text-ink-2">{item.searchTerm ?? "未记录"}</dd>
-                </div>
-                <div>
-                  <dt className="text-ink-4">采集条件</dt>
-                  <dd className="mt-1 flex flex-wrap gap-1.5">
-                    {conditions.length ? (
-                      conditions.map((entry) => (
-                        <span key={entry.key} className="chip" title={entry.key}>
-                          {entry.label}：{entry.value}
-                        </span>
-                      ))
-                    ) : (
-                      <span className="text-ink-4">未记录</span>
-                    )}
-                  </dd>
-                </div>
-              </dl>
             </RailSection>
 
             <RailSection title="标签">
               {item.tags.length ? <ItemTags tags={item.tags} /> : <p className="text-[12.5px] text-ink-4">没有标签</p>}
             </RailSection>
 
-            <RailSection title="互动数据">
-              {item.engagement && Object.keys(item.engagement).length ? (
-                <Engagement data={item.engagement} />
+            <RailSection title="评分">
+              {percent !== null ? (
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <span className="num text-[20px] font-semibold leading-none text-ink">{percent} 分</span>
+                  <span className="text-[12px] text-ink-4">排序分 {percent} / 100</span>
+                </div>
               ) : (
-                <p className="text-[12.5px] text-ink-4">没有互动数据</p>
+                <p className="text-[12.5px] text-ink-4">还没有打分</p>
               )}
             </RailSection>
+
+            {/* 低频字段收进折叠区，默认只留信源/作者/时间/标签/评分，降低右栏信息密度。 */}
+            <details className="group border-t border-line pt-3.5">
+              <summary className="flex cursor-pointer list-none items-center justify-between text-[12px] font-semibold text-ink-3 transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg [&::-webkit-details-marker]:hidden">
+                <span>更多信息</span>
+                <IconChevronRight size={14} className="details-chevron" />
+              </summary>
+              <div className="mt-3 space-y-4">
+                <div>
+                  <h3 className="text-[12px] font-semibold text-ink-3">怎么找到的</h3>
+                  <dl className="mt-2 space-y-2 text-[12.5px]">
+                    <div>
+                      <dt className="text-ink-4">采集方式</dt>
+                      <dd className="mt-0.5 text-ink-2">{collectionMethodLabel(item.collectionMethod)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-ink-4">搜索词</dt>
+                      <dd className="mt-0.5 break-words text-ink-2">{item.searchTerm ?? "未记录"}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-ink-4">采集条件</dt>
+                      <dd className="mt-1 flex flex-wrap gap-1.5">
+                        {conditions.length ? (
+                          conditions.map((entry) => (
+                            <span key={entry.key} className="chip" title={entry.key}>
+                              {entry.label}：{entry.value}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-ink-4">未记录</span>
+                        )}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+                <div>
+                  <h3 className="text-[12px] font-semibold text-ink-3">互动数据</h3>
+                  <div className="mt-2">
+                    {item.engagement && Object.keys(item.engagement).length ? (
+                      <Engagement data={item.engagement} />
+                    ) : (
+                      <p className="text-[12.5px] text-ink-4">没有互动数据</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </details>
           </>
         }
       >
@@ -313,7 +358,7 @@ export default function Item() {
             <span className="chip text-hot">{rejectionReasonLabel(item.rejectionReason)}</span>
           ) : null}
           <span>{item.author ? `作者：${item.author}` : "作者未知"}</span>
-          <time dateTime={item.publishedAt ?? undefined} className="mono">
+          <time dateTime={item.publishedAt ?? undefined} title={publishedAt ?? undefined}>
             {publishedAt ?? "时间未知"}
           </time>
         </div>
@@ -338,9 +383,10 @@ export default function Item() {
 
         {/* 不会生成推荐理由的条目不能写「正在生成」，否则永远转圈。 */}
         <TextSection
-          title="推荐理由"
+          title="AI 推荐理由"
           text={item.recommendation}
           missing={item.recommendable ? "正在生成推荐理由…" : "暂无推荐理由"}
+          highlight
         />
         <TextSection title="原文简介" text={item.summary} missing="暂无简介" />
 
@@ -358,17 +404,18 @@ export function ErrorBoundary() {
 
   return (
     <div className="mx-auto max-w-[560px] py-16 lg:py-24">
-      <div className="lg:card px-6 py-12 text-center">
-        <p className="text-[12px] font-semibold tracking-[0.3em] text-accent">{notFound ? "404" : "出错了"}</p>
-        <h1 className="mt-3 text-[22px] font-semibold tracking-tight text-ink">
-          {notFound ? "找不到这条条目" : "页面没能打开"}
-        </h1>
-        <p className="mt-2 text-[13.5px] leading-relaxed text-ink-3">
+      <div className="lg:card">
+        <EmptyState
+          eyebrow={notFound ? "404" : "出错了"}
+          title={notFound ? "找不到这条条目" : "页面没能打开"}
+          action={
+            <Link to="/" viewTransition className={buttonClass("primary")}>
+              返回情报
+            </Link>
+          }
+        >
           {notFound ? "它可能已被删除，或者链接里的编号不对。" : "稍后再试，或者回到首页看看情报。"}
-        </p>
-        <Link to="/" className={`${buttonClass("primary")} mt-6`}>
-          返回情报
-        </Link>
+        </EmptyState>
       </div>
     </div>
   );

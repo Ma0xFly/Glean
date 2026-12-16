@@ -1,5 +1,5 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
-import { data, Link, redirect, useLoaderData, useRouteLoaderData } from "react-router";
+import { data, Link, redirect, useLoaderData, useLocation, useNavigation, useRouteLoaderData } from "react-router";
 import { useState } from "react";
 import { getDatabase } from "../../src/server/database.ts";
 import { normalizeSearchQuery, readFeed } from "../../src/server/feed.ts";
@@ -9,6 +9,7 @@ import {
   DayList,
   FeedFilterSheet,
   FeedFilters,
+  FeedSkeleton,
   LoadMoreButton,
   SearchForm,
   feedEmptyTitle,
@@ -87,6 +88,9 @@ export default function Home() {
   });
   const [sheetOpen, setSheetOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const location = useLocation();
+  const navigation = useNavigation();
+  const switching = navigation.state === "loading" && navigation.location?.pathname === location.pathname;
   const filtered = topicId !== null || tagId !== null;
   const searching = q !== "";
 
@@ -147,7 +151,9 @@ export default function Home() {
 
       <ActiveFilterChips topics={topics} topicId={topicId} tagId={tagId} q={q} />
 
-      {items.length === 0 && nextCursor === null ? (
+      {switching ? (
+        <FeedSkeleton />
+      ) : items.length === 0 && nextCursor === null ? (
         <div className="mt-1 lg:card">
           <EmptyState
             title={feedEmptyTitle(q, filtered, "情报")}

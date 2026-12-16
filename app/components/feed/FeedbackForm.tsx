@@ -71,7 +71,10 @@ export function FeedbackForm({
 
   return (
     <details className="min-w-0">
-      <summary className="ml-auto flex w-fit cursor-pointer list-none items-center rounded-full px-2 py-1 text-[12px] text-ink-4 transition-colors hover:bg-bg-sunk hover:text-ink-2 [&::-webkit-details-marker]:hidden">
+      <summary
+        aria-label="反馈"
+        className="ml-auto flex w-fit cursor-pointer list-none items-center gap-1 rounded-full px-2 py-1 text-[12px] text-ink-3 transition-colors hover:bg-bg-sunk hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-bg [&::-webkit-details-marker]:hidden"
+      >
         反馈
       </summary>
       <form

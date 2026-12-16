@@ -316,9 +316,11 @@ test("列表按北京采集日期分组，组内情报按采集时间、精选�
   const lowCard = homeMarkup.split("<article").slice(1).find((card) => card.includes("十四日采低分"));
   assert.ok(lowCard);
   assert.ok(
-    lowCard.replace(/<[^>]*>/g, "").includes("发布 2026-12-11 08:00"),
-    "卡片 header 时间仍是发布时间并加「发布」",
+    lowCard.replace(/<[^>]*>/g, "").includes("12-11 08:00"),
+    "卡片 header 显示短发布时间且不带「发布」二字",
   );
+  assert.ok(lowCard.includes('title="2026-12-11 08:00"'), "卡片时间 title 保留完整北京时间");
+  assert.ok(!lowCard.includes("发布 2026"), "卡片时间文案不再带「发布」");
 
   const worth = await fetch(`${server.baseUrl}/worth`);
   assert.equal(worth.status, 200);
@@ -477,7 +479,9 @@ test("筛选区的标签按主题分组，选中主题只留该组，侧栏主�
   assert.deepEqual(groupLabels(home), ["AI 使用", "Omarchy"], "未选主题时每个有标签的主题一组");
   assert.ok(home.includes(">FDE<") && home.includes(">多 agent 协作<") && home.includes(">插件生态<"));
   assert.ok(!home.includes("AI 使用 · FDE"), "分组标题已经给出主题，标签不再带前缀");
-  assert.ok(!home.includes(">主题</span>"), "顶部不再有主题胶囊行");
+  assert.ok(home.includes('aria-label="主题筛选"'), "桌面筛选区有主题入口");
+  assert.ok(home.includes('aria-label="标签筛选"'), "标签收进下拉而不是铺满一行");
+  assert.ok(home.includes("<details"), "标签下拉用原生 details 折叠");
   assert.ok(home.includes(`href="/?topicId=${ai}&amp;tagId=${fde}"`), "未选主题时点标签还会带上它所属的主题");
   assert.ok(home.includes(`href="/?topicId=${ai}"`), "侧栏主题链接保留情报页");
 
@@ -514,7 +518,9 @@ test("筛选区的标签按主题分组，选中主题只留该组，侧栏主�
     rejectedTagOnly.includes(`href="/rejected?tagId=${agents}"`),
     "落选页未选主题时点标签不额外收窄主题",
   );
-  const clearTagLink = rejectedTagOnly.match(/<a[^>]*href="\/rejected"[^>]*>全部标签<\/a>/)?.[0];
+  const clearTagLink = [...rejectedTagOnly.matchAll(/<a\b[^>]*href="\/rejected"[^>]*>([\s\S]*?)<\/a>/g)].find((match) =>
+    match[1]?.includes("全部标签"),
+  )?.[0];
   assert.ok(clearTagLink, "选了标签后仍有「全部标签」可以清除");
   const rejectedReason = renderedMarkup(
     await (await fetch(`${server.baseUrl}/rejected?reason=blocked`)).text(),

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import type { ActionFunctionArgs, LoaderFunctionArgs, MetaFunction } from "react-router";
-import { data, Link, redirect, useLoaderData, useRouteLoaderData } from "react-router";
+import { data, Link, redirect, useLoaderData, useLocation, useNavigation, useRouteLoaderData } from "react-router";
 import { getDatabase } from "../../src/server/database.ts";
 import {
   ITEM_SOURCES,
@@ -14,6 +14,7 @@ import {
 import { saveItemFormSubmission } from "../../src/server/item-actions.ts";
 import {
   DayList,
+  FeedSkeleton,
   FilterPill,
   LoadMoreButton,
   SearchChip,
@@ -119,6 +120,9 @@ export default function Rejected() {
     query: { view: "rejected", topicId, tagId, q, reason, source },
   });
   const [searchOpen, setSearchOpen] = useState(false);
+  const location = useLocation();
+  const navigation = useNavigation();
+  const switching = navigation.state === "loading" && navigation.location?.pathname === location.pathname;
   const searching = q !== "";
   const otherFiltered = topicId !== null || reason !== null || source !== null || tagId !== null;
   const filtered = otherFiltered || searching;
@@ -204,7 +208,9 @@ export default function Rejected() {
         ) : null}
       </div>
 
-      {items.length === 0 && nextCursor === null ? (
+      {switching ? (
+        <FeedSkeleton />
+      ) : items.length === 0 && nextCursor === null ? (
         <div className="mt-1 lg:card">
           <EmptyState
             title={feedEmptyTitle(q, otherFiltered, "落选条目")}
