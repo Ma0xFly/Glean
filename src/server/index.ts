@@ -9,6 +9,7 @@ import { createApp } from "./app.ts";
 import { openDatabase } from "./db.ts";
 import { createModelRunner, DEFAULT_REQUEST_TIMEOUT_MS } from "./model.ts";
 import { createServerHandler, isApiPath, type WebHandler } from "./request.ts";
+import { withResponsePolish } from "./response-polish.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 // process.loadEnvFile 而不是 --env-file：Node 22 的 --watch 收到不存在的 .env 会直接崩。
@@ -71,7 +72,7 @@ const modelRunner =
     : undefined;
 modelRunner?.start();
 
-const nodeHandler = getRequestListener(createServerHandler(app, web, APP_PASSWORD));
+const nodeHandler = getRequestListener(withResponsePolish(createServerHandler(app, web, APP_PASSWORD)));
 
 if (vite) {
   httpServer.on("request", (req, res) => {

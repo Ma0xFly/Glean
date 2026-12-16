@@ -9,6 +9,7 @@ import { createApp } from "../src/server/app.ts";
 import { openDatabase } from "../src/server/db.ts";
 import { createModelRunner, type ModelRunner, type ModelRunnerOptions } from "../src/server/model.ts";
 import { createServerHandler, type WebHandler } from "../src/server/request.ts";
+import { withResponsePolish } from "../src/server/response-polish.ts";
 
 export interface TestServer {
   baseUrl: string;
@@ -26,6 +27,8 @@ export interface StartTestServerOptions {
   model?: Omit<ModelRunnerOptions, "db">;
   /** 用已有数据库启动（评测测试先造样本再经接口读设置）；不传就新建临时库。 */
   dbPath?: string;
+  /** 测试静态资源时传入临时 public 根目录。 */
+  staticRoot?: string;
 }
 
 /** 直接打开同一临时库做测试数据准备；写连接用完即关，避免和服务的连接互相卡住。 */
@@ -102,11 +105,18 @@ export async function startTestServer(options: StartTestServerOptions = {}): Pro
   const directory = options.dbPath ? null : mkdtempSync(path.join(tmpdir(), "glean-test-"));
   const dbPath = options.dbPath ?? path.join(directory!, "glean.db");
   const db = openDatabase(dbPath);
-  const app = createApp({ db, ingestToken: options.ingestToken, appPassword: options.appPassword });
+  const app = createApp({
+    db,
+    ingestToken: options.ingestToken,
+    appPassword: options.appPassword,
+    staticRoot: options.staticRoot,
+  });
   const web = options.web ?? (async () => new Response("not found", { status: 404 }));
   const modelRunner = options.model ? createModelRunner({ db, ...options.model }) : undefined;
   modelRunner?.start();
-  const server = createServer(getRequestListener(createServerHandler(app, web, options.appPassword)));
+  const server = createServer(
+    getRequestListener(withResponsePolish(createServerHandler(app, web, options.appPassword))),
+  );
   const listening = Promise.withResolvers<void>();
   server.once("error", listening.reject);
   server.listen(0, "127.0.0.1", listening.resolve);
