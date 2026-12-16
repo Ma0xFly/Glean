@@ -186,7 +186,7 @@ test("必填字段与计数守恒：无效条目不入库，每一条都有按�
   const valid = item({
     url: validUrl,
     author: "作者",
-    publishedAt: "2026-01-02T03:04:05+08:00",
+    publishedAt: "2026-12-15T03:04:05+08:00",
     summary: "简介",
     content: "全文",
     transcript: "字幕",
@@ -236,7 +236,7 @@ test("必填字段与计数守恒：无效条目不入库，每一条都有按�
   assert.deepEqual(detail.collectionConditions, { order: "favorite", windowDays: 7 });
   assert.equal(detail.title, "标题");
   assert.equal(detail.author, "作者");
-  assert.equal(detail.publishedAt, "2026-01-01T19:04:05.000Z");
+  assert.equal(detail.publishedAt, "2026-12-14T19:04:05.000Z");
   assert.equal(detail.summary, "简介");
   assert.equal(detail.content, "全文");
   assert.equal(detail.transcript, "字幕");
@@ -432,7 +432,7 @@ test("发布时间解析成 ISO UTC；解析不了按未知处理且条目不丢
   const response = await push(server, {
     source: "bilibili",
     items: [
-      item({ title: "已知时间", url: "https://example.com/known-time", publishedAt: "2026-05-06T07:08:09+02:00" }),
+      item({ title: "已知时间", url: "https://example.com/known-time", publishedAt: "2026-12-15T07:08:09+02:00" }),
       item({ title: "未知时间", url: "https://example.com/unknown-time", publishedAt: "不是日期" }),
     ],
   });
@@ -443,7 +443,7 @@ test("发布时间解析成 ISO UTC；解析不了按未知处理且条目不丢
   const unknownId = response.body.results?.[1]?.id;
   assert.equal(typeof knownId, "number");
   assert.equal(typeof unknownId, "number");
-  assert.equal((await getDetail(server, knownId!)).publishedAt, "2026-05-06T05:08:09.000Z");
+  assert.equal((await getDetail(server, knownId!)).publishedAt, "2026-12-15T05:08:09.000Z");
   assert.equal((await getDetail(server, unknownId!)).publishedAt, null);
 
   assert.deepEqual(

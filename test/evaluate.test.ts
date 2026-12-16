@@ -515,10 +515,10 @@ test("同一数据库重跑不再产生模型请求", async (t) => {
 /* ------------------------------------------------------------------------- */
 
 const DEVELOPMENT_ITEMS: SeedItem[] = [
-  ...makeItems(5, "development", "AD", () => "down", () => "2026-06-01T00:00:00Z"),
-  ...makeItems(3, "development", "NONE", () => "down", () => "2026-06-01T00:00:00Z"),
-  ...makeItems(20, "development", "HIGH", () => "up", () => "2026-06-01T00:00:00Z"),
-  ...makeItems(31, "development", "LOW", () => "down", () => "2026-06-01T00:00:00Z"),
+  ...makeItems(5, "development", "AD", () => "down", () => "2026-12-01T00:00:00Z"),
+  ...makeItems(3, "development", "NONE", () => "down", () => "2026-12-01T00:00:00Z"),
+  ...makeItems(20, "development", "HIGH", () => "up", () => "2026-12-01T00:00:00Z"),
+  ...makeItems(31, "development", "LOW", () => "down", () => "2026-12-01T00:00:00Z"),
 ];
 
 function developmentGateway(): GatewayOptions {

@@ -206,7 +206,7 @@ test("修改排序权重后精选的顺序立即变化", async (t) => {
   const topicId = await createTopic(server, "主题");
   const tagId = await createTag(server, topicId, "标签");
   const pushed = await push(server, "bilibili", [
-    item({ title: "高分老帖", publishedAt: "2025-01-01T00:00:00Z", tagIds: [tagId] }),
+    item({ title: "高分老帖", publishedAt: new Date(Date.now() - 18 * DAY_MS).toISOString(), tagIds: [tagId] }),
     item({ title: "低分新帖", publishedAt: new Date().toISOString(), tagIds: [tagId] }),
   ]);
   const oldHigh = pushedId(pushed, 0);
@@ -304,8 +304,8 @@ test("排序分公式、同分按发布时间和 id、未知时间按入库时�
   const published = new Date(Date.now() - 7 * DAY_MS).toISOString();
   const pushed = await push(server, "bilibili", [
     item({ title: "七日前", publishedAt: published, tagIds: [tagId] }),
-    item({ title: "同分旧推", publishedAt: "2025-06-01T00:00:00Z", tagIds: [tagId] }),
-    item({ title: "同分后推", publishedAt: "2025-06-01T00:00:00Z", tagIds: [tagId] }),
+    item({ title: "同分旧推", publishedAt: new Date(Date.now() - 15 * DAY_MS).toISOString(), tagIds: [tagId] }),
+    item({ title: "同分后推", publishedAt: new Date(Date.now() - 15 * DAY_MS).toISOString(), tagIds: [tagId] }),
     item({ title: "时间未知", tagIds: [tagId] }),
   ]);
   const sevenDays = pushedId(pushed, 0);
@@ -330,7 +330,7 @@ test("排序分公式、同分按发布时间和 id、未知时间按入库时�
   );
   assert.equal(tied[0]!.score, tied[1]!.score);
 
-  // 未知发布时间的新鲜度按入库时间，远高于一年前的帖子；同分时新版在前。
+  // 未知发布时间的新鲜度按入库时间，远高于旧帖；同分时新版在前。
   const unknownEntry = items.find((entry) => entry.id === unknown)!;
   assert.ok(unknownEntry.score !== null && tied[0]!.score !== null);
   assert.ok(unknownEntry.score > tied[0]!.score);
@@ -601,7 +601,7 @@ test("详情返回初筛三项、评分、理由、要点、当前阈值和 scor
   const topicId = await createTopic(server, "主题");
   const tagId = await createTag(server, topicId, "标签");
   const pushed = await push(server, "bilibili", [
-    item({ title: "详情", publishedAt: "2026-06-01T00:00:00Z", tagIds: [tagId] }),
+    item({ title: "详情", publishedAt: new Date(Date.now() - 2 * DAY_MS).toISOString(), tagIds: [tagId] }),
   ]);
   const itemId = pushedId(pushed);
   seedScreening(server, itemId, { topicId, isAd: 0.12, actionable: 0.8 });
@@ -629,8 +629,8 @@ test("精选包含达标的无反馈条目和 👍 条目（无分数），不�
   const tagId = await createTag(server, topicId, "标签");
   const pushed = await push(server, "bilibili", [
     item({ title: "达标的没有反馈", publishedAt: new Date().toISOString(), tagIds: [tagId] }),
-    item({ title: "只点了赞", publishedAt: "2026-06-01T00:00:00Z", tagIds: [tagId] }),
-    item({ title: "点过没用", publishedAt: "2026-07-01T00:00:00Z", tagIds: [tagId] }),
+    item({ title: "只点了赞", publishedAt: new Date(Date.now() - 2 * DAY_MS).toISOString(), tagIds: [tagId] }),
+    item({ title: "点过没用", publishedAt: new Date(Date.now() - 1 * DAY_MS).toISOString(), tagIds: [tagId] }),
   ]);
   const passed = pushedId(pushed, 0);
   const liked = pushedId(pushed, 1);

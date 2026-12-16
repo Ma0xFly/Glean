@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode
@@ -33,6 +34,7 @@ def make_config(keywords, **overrides):
         "wechatSubscriptions": [],
         "xSearchIntervalSeconds": 30,
         "xKeywordLimit": 6,
+        "maxAgeDays": 20,
     }
     config.update(overrides)
     return config
@@ -1111,7 +1113,8 @@ class PusherTest(unittest.TestCase):
 
     def test_x_filters_below_min_likes_and_older_than_since(self):
         keyword = x_keyword(31, tag_id=7, term="filter", min_likes=100, since_date="2026-11-15")
-        self.start_server([make_config([keyword], xSearchIntervalSeconds=0)])
+        # 这个用例只验证 X 自己的 minLikes/sinceDate；放宽时效门槛，避免固定日期随时间变旧。
+        self.start_server([make_config([keyword], xSearchIntervalSeconds=0, maxAgeDays=3650)])
         entries = [
             # 正好等于下限、正好在起始日：都保留。
             x_entry(
@@ -1180,6 +1183,73 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(items[2]["engagement"], {"like": 120, "view": 1234})
         # 点赞数不是数字：不参与过滤，也不写进互动数据。
         self.assertEqual(items[3]["engagement"], {"view": 1234})
+
+    def test_age_gate_drops_items_older_than_twenty_days(self):
+        keyword = bili_keyword(51, tag_id=9, term="age-gate")
+        self.start_server([make_config([keyword])])
+        now = datetime.now(timezone.utc)
+
+        def published(delta):
+            return (now - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def entry(index, title, published_at):
+            raw_entry = bili_entry(index)
+            raw_entry["title"] = title
+            raw_entry["url"] = f"https://www.bilibili.com/video/BVage{index}"
+            raw_entry["published_at"] = published_at
+            return raw_entry
+
+        entries = [
+            entry(1, "超过 20 天", published(timedelta(days=20, hours=1))),
+            entry(2, "20 天内", published(timedelta(days=19, hours=23))),
+            entry(3, "没有发布时间", None),
+        ]
+        reach = self.make_reach(
+            {"search:age-gate": reach_ok(entries)},
+            defaults={"subtitle": reach_error("NOT_FOUND", "这些视频没有字幕")},
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("采集 2 条", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        pushed = self.server.ingest_requests[0]["items"]
+        self.assertEqual([item["title"] for item in pushed], ["20 天内", "没有发布时间"])
+        self.assertNotIn("超过 20 天", [item["title"] for item in pushed])
+        subtitle_urls = [call[2] for call in reach.calls() if call[1] == "subtitle"]
+        self.assertNotIn("https://www.bilibili.com/video/BVage1", subtitle_urls)
+        self.assertIn("https://www.bilibili.com/video/BVage2", subtitle_urls)
+
+    def test_age_gate_uses_max_age_days_from_config(self):
+        keyword = bili_keyword(52, tag_id=9, term="short-age")
+        self.start_server([make_config([keyword], maxAgeDays=3)])
+        now = datetime.now(timezone.utc)
+
+        def entry(index, title, delta):
+            raw_entry = bili_entry(index)
+            raw_entry["title"] = title
+            raw_entry["url"] = f"https://www.bilibili.com/video/BVshort{index}"
+            raw_entry["published_at"] = (now - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return raw_entry
+
+        entries = [
+            entry(1, "4 天前", timedelta(days=4)),
+            entry(2, "2 天前", timedelta(days=2)),
+        ]
+        reach = self.make_reach(
+            {"search:short-age": reach_ok(entries)},
+            defaults={"subtitle": reach_error("NOT_FOUND", "这些视频没有字幕")},
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("采集 1 条", summary)
+        self.assertEqual(
+            [item["title"] for item in self.server.ingest_requests[0]["items"]],
+            ["2 天前"],
+        )
 
     def test_x_no_items_upstream_broken_is_empty_success(self):
         keyword = x_keyword(32, tag_id=7, term="没有结果")

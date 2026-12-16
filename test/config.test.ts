@@ -25,7 +25,7 @@ interface AdminConfig {
   }[];
   engagementLimits: { id: number; tagId: number; source: string; minValue: number | null; maxValue: number | null }[];
   wechatSubscriptions: { id: number; topicId: number; accountName: string; accountId: string | null }[];
-  settings: { xSearchIntervalSeconds: number; xKeywordLimit: number };
+  settings: { xSearchIntervalSeconds: number; xKeywordLimit: number; maxAgeDays: number };
 }
 
 interface TopicProfile {
@@ -55,6 +55,7 @@ interface IngestConfig {
   wechatSubscriptions: { topicId: number; topic: string; accountName: string; accountId: string | null }[];
   xSearchIntervalSeconds: number;
   xKeywordLimit: number;
+  maxAgeDays: number;
 }
 
 async function admin(server: TestServer, method: string, path: string, body?: unknown): Promise<Response> {
@@ -398,18 +399,20 @@ test("设置项默认 30 秒 / 6 个，可以修改并立即反映", async (t) =
   const initial = await ingestConfig(server);
   assert.equal(initial.xSearchIntervalSeconds, 30);
   assert.equal(initial.xKeywordLimit, 6);
+  assert.equal(initial.maxAgeDays, 20);
 
-  const updated = await adminJson<{ xSearchIntervalSeconds: number; xKeywordLimit: number }>(
+  const updated = await adminJson<{ xSearchIntervalSeconds: number; xKeywordLimit: number; maxAgeDays: number }>(
     server,
     "PUT",
     "/settings",
     { xSearchIntervalSeconds: 45, xKeywordLimit: 8 },
   );
-  assert.deepEqual(updated, { xSearchIntervalSeconds: 45, xKeywordLimit: 8 });
+  assert.deepEqual(updated, { xSearchIntervalSeconds: 45, xKeywordLimit: 8, maxAgeDays: 20 });
 
   const afterUpdate = await ingestConfig(server);
   assert.equal(afterUpdate.xSearchIntervalSeconds, 45);
   assert.equal(afterUpdate.xKeywordLimit, 8);
+  assert.equal(afterUpdate.maxAgeDays, 20);
 
   const invalid = await admin(server, "PUT", "/settings", { xKeywordLimit: 0 });
   assert.equal(invalid.status, 400);
@@ -417,6 +420,37 @@ test("设置项默认 30 秒 / 6 个，可以修改并立即反映", async (t) =
   // 后台改动后不重启、不缓存：下一次请求就拿新值。
   await adminJson(server, "PUT", "/settings", { xSearchIntervalSeconds: 12 });
   assert.equal((await ingestConfig(server)).xSearchIntervalSeconds, 12);
+});
+
+test("时效门槛 maxAgeDays 默认 20，可保存、校验范围并反映到采集配置", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  assert.equal((await ingestConfig(server)).maxAgeDays, 20);
+  assert.equal((await adminJson<AdminConfig>(server, "GET", "/config")).settings.maxAgeDays, 20);
+
+  const updated = await adminJson<{ xSearchIntervalSeconds: number; xKeywordLimit: number; maxAgeDays: number }>(
+    server,
+    "PUT",
+    "/settings",
+    { maxAgeDays: 14 },
+  );
+  assert.deepEqual(updated, { xSearchIntervalSeconds: 30, xKeywordLimit: 6, maxAgeDays: 14 });
+  assert.equal((await ingestConfig(server)).maxAgeDays, 14);
+  assert.equal((await adminJson<AdminConfig>(server, "GET", "/config")).settings.maxAgeDays, 14);
+
+  // 0、负数、非整数、>3650 都拒绝，且不能改掉已保存的值。
+  for (const maxAgeDays of [0, -1, 1.5, 3651]) {
+    const response = await admin(server, "PUT", "/settings", { maxAgeDays });
+    assert.equal(response.status, 400, `maxAgeDays=${maxAgeDays} 应被拒绝`);
+  }
+  assert.equal((await ingestConfig(server)).maxAgeDays, 14);
+
+  // 1 和 3650 是合法边界；只改其它设置不会把时效门槛重置。
+  await adminJson(server, "PUT", "/settings", { maxAgeDays: 1 });
+  await adminJson(server, "PUT", "/settings", { maxAgeDays: 3650 });
+  await adminJson(server, "PUT", "/settings", { xSearchIntervalSeconds: 12 });
+  assert.equal((await ingestConfig(server)).maxAgeDays, 3650);
 });
 
 test("GET /api/ingest/config 需要令牌，返回采集脚本所需结构", async (t) => {
@@ -481,4 +515,5 @@ test("GET /api/ingest/config 需要令牌，返回采集脚本所需结构", asy
   ]);
   assert.equal(config.xSearchIntervalSeconds, 30);
   assert.equal(config.xKeywordLimit, 6);
+  assert.equal(config.maxAgeDays, 20);
 });

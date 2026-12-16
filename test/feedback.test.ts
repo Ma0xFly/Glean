@@ -181,7 +181,7 @@ test("👍 后条目离开情报、进入精选，详情能读到反馈", async 
   t.after(() => server.close());
 
   const pushed = await push(server, "bilibili", [
-    item({ title: "精选的条目", url: "https://example.com/up", author: "作者", publishedAt: "2026-03-02T00:00:00Z" }),
+    item({ title: "精选的条目", url: "https://example.com/up", author: "作者", publishedAt: "2026-12-02T00:00:00Z" }),
   ]);
   assert.equal(pushed.status, 200);
   const itemId = (await itemByTitle(server, "精选的条目")).id;
@@ -223,8 +223,8 @@ test("👎 带原因后条目离开情报，记为点过 👎；重新 👍 时�
   t.after(() => server.close());
 
   const pushed = await push(server, "x", [
-    item({ title: "带原因", url: "https://example.com/down-reason", publishedAt: "2026-04-01T00:00:00Z" }),
-    item({ title: "不带原因", url: "https://example.com/down-no-reason", publishedAt: "2026-04-02T00:00:00Z" }),
+    item({ title: "带原因", url: "https://example.com/down-reason", publishedAt: "2026-12-01T00:00:00Z" }),
+    item({ title: "不带原因", url: "https://example.com/down-no-reason", publishedAt: "2026-12-02T00:00:00Z" }),
   ]);
   assert.equal(pushed.status, 200);
 
@@ -353,11 +353,11 @@ test("精选里的 👍 条目同一采集日内按发布时间倒序、未知�
   const tagB1 = await createTag(server, topicB, "标签 B1");
 
   const pushed = await push(server, "bilibili", [
-    item({ title: "较新", url: "https://example.com/liked-new", publishedAt: "2026-05-03T00:00:00Z", tagIds: [tagA1] }),
-    item({ title: "较旧", url: "https://example.com/liked-old", publishedAt: "2026-05-01T00:00:00Z", tagIds: [tagA2] }),
+    item({ title: "较新", url: "https://example.com/liked-new", publishedAt: "2026-12-03T00:00:00Z", tagIds: [tagA1] }),
+    item({ title: "较旧", url: "https://example.com/liked-old", publishedAt: "2026-12-01T00:00:00Z", tagIds: [tagA2] }),
     item({ title: "未知时间", url: "https://example.com/liked-unknown", tagIds: [tagB1] }),
-    item({ title: "没有反馈", url: "https://example.com/untouched", publishedAt: "2026-05-04T00:00:00Z", tagIds: [tagB1] }),
-    item({ title: "点过没用", url: "https://example.com/liked-down", publishedAt: "2026-05-05T00:00:00Z", tagIds: [tagA1] }),
+    item({ title: "没有反馈", url: "https://example.com/untouched", publishedAt: "2026-12-04T00:00:00Z", tagIds: [tagB1] }),
+    item({ title: "点过没用", url: "https://example.com/liked-down", publishedAt: "2026-12-05T00:00:00Z", tagIds: [tagA1] }),
   ]);
   assert.equal(pushed.status, 200);
 
@@ -413,7 +413,7 @@ test("已淘汰的条目即使点过 👍 也不出现在精选，停用规则�
   t.after(() => server.close());
 
   await push(server, "bilibili", [
-    item({ title: "先点赞再被屏蔽", url: "https://example.com/liked-then-blocked", publishedAt: "2026-07-01T00:00:00Z" }),
+    item({ title: "先点赞再被屏蔽", url: "https://example.com/liked-then-blocked", publishedAt: "2026-12-01T00:00:00Z" }),
   ]);
   const itemId = (await itemByTitle(server, "先点赞再被屏蔽")).id;
 
@@ -511,7 +511,7 @@ test("留出集满 100 条后，新的反馈都归开发集", async (t) => {
   t.after(() => server.close());
 
   const items = Array.from({ length: 300 }, (_, index) =>
-    item({ title: `样本 ${index + 1}`, url: `https://example.com/split-${index + 1}`, publishedAt: "2026-06-01T00:00:00Z" }),
+    item({ title: `样本 ${index + 1}`, url: `https://example.com/split-${index + 1}`, publishedAt: "2026-12-01T00:00:00Z" }),
   );
   const pushed = await push(server, "x", items);
   assert.equal(pushed.status, 200);
@@ -538,7 +538,7 @@ test("留出集满 100 条后，新的反馈都归开发集", async (t) => {
   assert.ok(splits.slice(lastHoldoutIndex + 1).every((split) => split === "development"));
 
   const extra = await push(server, "x", [
-    item({ title: "第 301 条", url: "https://example.com/split-extra", publishedAt: "2026-06-02T00:00:00Z" }),
+    item({ title: "第 301 条", url: "https://example.com/split-extra", publishedAt: "2026-12-02T00:00:00Z" }),
   ]);
   assert.equal(extra.status, 200);
   const extraId = (await itemByTitle(server, "第 301 条")).id;
@@ -594,7 +594,7 @@ test("收藏不影响入选；条目被 👎 淘汰后收藏仍在，精选和�
   t.after(() => server.close());
 
   const pushed = await push(server, "x", [
-    item({ title: "收藏后淘汰", url: "https://example.com/bookmark-down", publishedAt: "2026-06-01T00:00:00Z" }),
+    item({ title: "收藏后淘汰", url: "https://example.com/bookmark-down", publishedAt: "2026-12-01T00:00:00Z" }),
   ]);
   assert.equal(pushed.status, 200);
   const target = await itemByTitle(server, "收藏后淘汰");
