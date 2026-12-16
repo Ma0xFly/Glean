@@ -15,6 +15,8 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlencode
@@ -23,6 +25,7 @@ PUSH_PY = Path(__file__).resolve().parent / "push.py"
 TOKEN = "test-token"
 # 只用于测试的假密钥，不连接真实 zlzchat。
 WECHAT_KEY = "test-zlzchat-key-123"
+WECHAT_TIMEZONE = timezone(timedelta(hours=8))
 
 
 def make_config(keywords, **overrides):
@@ -33,6 +36,7 @@ def make_config(keywords, **overrides):
         "wechatSubscriptions": [],
         "xSearchIntervalSeconds": 30,
         "xKeywordLimit": 6,
+        "maxAgeDays": 20,
     }
     config.update(overrides)
     return config
@@ -67,7 +71,7 @@ def bili_entry(index, **raw_overrides):
         "title": f"视频 {index}",
         "url": f"https://www.bilibili.com/video/BV{index}",
         "author": "UP",
-        "published_at": "2026-12-01T00:00:00Z",
+        "published_at": (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "text": "简介",
         "raw": raw,
     }
@@ -99,10 +103,13 @@ def wechat_article(
     *,
     title=None,
     mp_name="数字生命卡兹克",
-    publish_time="2026-12-12 00:02:00",
+    publish_time=None,
     content="正文",
     doc_url=None,
 ):
+    if publish_time is None:
+        recent = datetime.now(WECHAT_TIMEZONE) - timedelta(days=1)
+        publish_time = recent.replace(hour=0, minute=2, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
     return {
         "articlesId": f"A{index}",
         "title": f"文章 {index}" if title is None else title,
@@ -144,13 +151,15 @@ def x_entry(
     *,
     text="X 帖子正文",
     author="alice",
-    published_at="Wed Dec 02 12:31:41 +0000 2026",
+    published_at=None,
     like_count=10,
     views="1234",
     likes=_MISSING,
     raw_id=_MISSING,
     url=None,
 ):
+    if published_at is None:
+        published_at = format_datetime(datetime.now(timezone.utc) - timedelta(days=1))
     raw = {}
     if raw_id is not _MISSING:
         raw["id"] = raw_id
@@ -526,7 +535,7 @@ class PusherTest(unittest.TestCase):
 
     def test_batches_at_most_500_and_maps_item_fields(self):
         keyword = bili_keyword(42, tag_id=7, term="herdr", order="favorite", window_days=30, fetch_limit=500)
-        self.start_server([make_config([keyword])])
+        self.start_server([make_config([keyword], maxAgeDays=3650)])
 
         special = {
             "title": "特殊视频",
@@ -1021,7 +1030,7 @@ class PusherTest(unittest.TestCase):
             x_keyword(21, tag_id=5, term="herdr ai", min_likes=100, since_date="2026-11-01"),
             x_keyword(22, tag_id=6, term="omarchy"),
         ]
-        self.start_server([make_config(keywords, xSearchIntervalSeconds=0)])
+        self.start_server([make_config(keywords, xSearchIntervalSeconds=0, maxAgeDays=3650)])
         long_line = "标题" * 80  # 160 字，验证标题截到 120 字
         rich = x_entry(
             1,
@@ -1111,7 +1120,8 @@ class PusherTest(unittest.TestCase):
 
     def test_x_filters_below_min_likes_and_older_than_since(self):
         keyword = x_keyword(31, tag_id=7, term="filter", min_likes=100, since_date="2026-11-15")
-        self.start_server([make_config([keyword], xSearchIntervalSeconds=0)])
+        # 这个用例只验证 X 自己的 minLikes/sinceDate；放宽时效门槛，避免固定日期随时间变旧。
+        self.start_server([make_config([keyword], xSearchIntervalSeconds=0, maxAgeDays=3650)])
         entries = [
             # 正好等于下限、正好在起始日：都保留。
             x_entry(
@@ -1180,6 +1190,73 @@ class PusherTest(unittest.TestCase):
         self.assertEqual(items[2]["engagement"], {"like": 120, "view": 1234})
         # 点赞数不是数字：不参与过滤，也不写进互动数据。
         self.assertEqual(items[3]["engagement"], {"view": 1234})
+
+    def test_age_gate_drops_items_older_than_twenty_days(self):
+        keyword = bili_keyword(51, tag_id=9, term="age-gate")
+        self.start_server([make_config([keyword])])
+        now = datetime.now(timezone.utc)
+
+        def published(delta):
+            return (now - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def entry(index, title, published_at):
+            raw_entry = bili_entry(index)
+            raw_entry["title"] = title
+            raw_entry["url"] = f"https://www.bilibili.com/video/BVage{index}"
+            raw_entry["published_at"] = published_at
+            return raw_entry
+
+        entries = [
+            entry(1, "超过 20 天", published(timedelta(days=20, hours=1))),
+            entry(2, "20 天内", published(timedelta(days=19, hours=23))),
+            entry(3, "没有发布时间", None),
+        ]
+        reach = self.make_reach(
+            {"search:age-gate": reach_ok(entries)},
+            defaults={"subtitle": reach_error("NOT_FOUND", "这些视频没有字幕")},
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("采集 2 条", summary)
+        self.assertEqual(self.server.failure_requests, [])
+        pushed = self.server.ingest_requests[0]["items"]
+        self.assertEqual([item["title"] for item in pushed], ["20 天内", "没有发布时间"])
+        self.assertNotIn("超过 20 天", [item["title"] for item in pushed])
+        subtitle_urls = [call[2] for call in reach.calls() if call[1] == "subtitle"]
+        self.assertNotIn("https://www.bilibili.com/video/BVage1", subtitle_urls)
+        self.assertIn("https://www.bilibili.com/video/BVage2", subtitle_urls)
+
+    def test_age_gate_uses_max_age_days_from_config(self):
+        keyword = bili_keyword(52, tag_id=9, term="short-age")
+        self.start_server([make_config([keyword], maxAgeDays=3)])
+        now = datetime.now(timezone.utc)
+
+        def entry(index, title, delta):
+            raw_entry = bili_entry(index)
+            raw_entry["title"] = title
+            raw_entry["url"] = f"https://www.bilibili.com/video/BVshort{index}"
+            raw_entry["published_at"] = (now - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return raw_entry
+
+        entries = [
+            entry(1, "4 天前", timedelta(days=4)),
+            entry(2, "2 天前", timedelta(days=2)),
+        ]
+        reach = self.make_reach(
+            {"search:short-age": reach_ok(entries)},
+            defaults={"subtitle": reach_error("NOT_FOUND", "这些视频没有字幕")},
+        )
+
+        completed = self.run_pusher(url=self.server.url, bin_path=reach.bin)
+
+        summary = self.assert_one_summary_line(completed)
+        self.assertIn("采集 1 条", summary)
+        self.assertEqual(
+            [item["title"] for item in self.server.ingest_requests[0]["items"]],
+            ["2 天前"],
+        )
 
     def test_x_no_items_upstream_broken_is_empty_success(self):
         keyword = x_keyword(32, tag_id=7, term="没有结果")
@@ -1378,7 +1455,7 @@ class PusherTest(unittest.TestCase):
             # 重复订阅不能让文章被跳过或重复推送。
             wechat_subscription(7, "数字生命卡兹克"),
         ]
-        self.start_server([make_config([], wechatSubscriptions=subscriptions)])
+        self.start_server([make_config([], wechatSubscriptions=subscriptions, maxAgeDays=3650)])
         feed = wechat_feed()
         ssh = self.make_ssh(
             {
@@ -1386,7 +1463,7 @@ class PusherTest(unittest.TestCase):
                 wechat_replay_key(
                     "/api/open/getFeedArticleList", wxsId=feed["wxsId"], pageSize=20
                 ): wechat_list(
-                    wechat_article(1),
+                    wechat_article(1, publish_time="2026-12-12 00:02:00"),
                     wechat_article(2, content=None, publish_time="2026-12-12 08:00:00"),
                     wechat_article(3, publish_time="不是时间", content="   "),
                 ),

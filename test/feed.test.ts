@@ -4,6 +4,11 @@ import test from "node:test";
 import { setFirstSeenAt, startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "feed-test-token";
+const DAY_MS = 86_400_000;
+
+function daysAgoIso(days: number): string {
+  return new Date(Date.now() - days * DAY_MS).toISOString();
+}
 
 interface JsonResult<T> {
   status: number;
@@ -113,23 +118,28 @@ test("/api/feed 返回全部情报，同一采集日内按采集时间从新到�
   const topicB = await createTopic(server, "主题 B");
   const tagB1 = await createTag(server, topicB, "标签 B1");
 
+  const newestInstant = new Date(Date.now() - 3 * DAY_MS);
+  const newestBeijing = new Date(newestInstant.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 19);
+  const newestPublishedInput = `${newestBeijing}+08:00`;
+  const newestPublishedExpected = new Date(newestPublishedInput).toISOString();
+  const sameDayPublished = daysAgoIso(4);
   const newestUrl = "https://example.com/newest";
   const pushed = await push(server, "bilibili", [
-    item({ title: "最早", url: "https://example.com/oldest", publishedAt: "2026-01-01T00:00:00Z", tagIds: [tagA1] }),
+    item({ title: "最早", url: "https://example.com/oldest", publishedAt: daysAgoIso(5), tagIds: [tagA1] }),
     item({ title: "未知时间", url: "https://example.com/unknown", tagIds: [tagB1] }),
     item({
       title: "最新",
       url: newestUrl,
       author: "作者甲",
-      publishedAt: "2026-01-03T08:30:00+08:00",
+      publishedAt: newestPublishedInput,
       summary: "最新简介",
       engagement: { views: 12000, likes: 340, favorites: 56, comments: 7 },
       searchTerm: "herdr",
       collectionConditions: { order: "favorite", windowDays: 7 },
       tagIds: [tagA1],
     }),
-    item({ title: "同日先推", url: "https://example.com/same-1", publishedAt: "2026-01-02T00:00:00Z", tagIds: [tagA2] }),
-    item({ title: "同日后推", url: "https://example.com/same-2", publishedAt: "2026-01-02T00:00:00Z", tagIds: [tagB1] }),
+    item({ title: "同日先推", url: "https://example.com/same-1", publishedAt: sameDayPublished, tagIds: [tagA2] }),
+    item({ title: "同日后推", url: "https://example.com/same-2", publishedAt: sameDayPublished, tagIds: [tagB1] }),
   ]);
   assert.equal(pushed.status, 200);
   assert.equal(pushed.body.inserted, 5);
@@ -149,7 +159,7 @@ test("/api/feed 返回全部情报，同一采集日内按采集时间从新到�
   assert.deepEqual(newest.collectionConditions, { order: "favorite", windowDays: 7 });
   assert.equal(newest.url, newestUrl);
   assert.equal(newest.author, "作者甲");
-  assert.equal(newest.publishedAt, "2026-01-03T00:30:00.000Z");
+  assert.equal(newest.publishedAt, newestPublishedExpected);
   assert.ok(Number.isFinite(Date.parse(newest.firstSeenAt)), "列表接口返回 firstSeenAt");
   assert.equal(newest.summary, "最新简介");
   assert.equal(newest.score, null, "还没有打分的条目 score 为 null");
@@ -184,11 +194,11 @@ test("/api/feed 按主题、标签及两者交集筛选，且不重复条目", a
   const tagB1 = await createTag(server, topicB, "标签 B1");
 
   const pushed = await push(server, "x", [
-    item({ title: "A1", url: "https://example.com/a1", publishedAt: "2026-02-01T00:00:00Z", tagIds: [tagA1] }),
-    item({ title: "A2", url: "https://example.com/a2", publishedAt: "2026-02-02T00:00:00Z", tagIds: [tagA2] }),
-    item({ title: "B1", url: "https://example.com/b1", publishedAt: "2026-02-03T00:00:00Z", tagIds: [tagB1] }),
-    item({ title: "跨主题", url: "https://example.com/both", publishedAt: "2026-02-04T00:00:00Z", tagIds: [tagA1, tagB1] }),
-    item({ title: "无标签", url: "https://example.com/no-tag", publishedAt: "2026-02-05T00:00:00Z" }),
+    item({ title: "A1", url: "https://example.com/a1", publishedAt: daysAgoIso(5), tagIds: [tagA1] }),
+    item({ title: "A2", url: "https://example.com/a2", publishedAt: daysAgoIso(4), tagIds: [tagA2] }),
+    item({ title: "B1", url: "https://example.com/b1", publishedAt: daysAgoIso(3), tagIds: [tagB1] }),
+    item({ title: "跨主题", url: "https://example.com/both", publishedAt: daysAgoIso(2), tagIds: [tagA1, tagB1] }),
+    item({ title: "无标签", url: "https://example.com/no-tag", publishedAt: daysAgoIso(1) }),
   ]);
   assert.equal(pushed.status, 200);
 
@@ -228,14 +238,14 @@ test("/api/feed 的主题筛选按公众号订阅归属公众号文章", async (
       url: "https://mp.weixin.qq.com/s/subscribed",
       author: "数字生命卡兹克",
       collectionMethod: "account",
-      publishedAt: "2026-04-01T00:00:00Z",
+      publishedAt: daysAgoIso(3),
     }),
     item({
       title: "未订阅公众号文章",
       url: "https://mp.weixin.qq.com/s/unsubscribed",
       author: "别的公众号",
       collectionMethod: "account",
-      publishedAt: "2026-04-02T00:00:00Z",
+      publishedAt: daysAgoIso(2),
     }),
   ]);
   assert.equal(pushed.status, 200);
@@ -244,7 +254,7 @@ test("/api/feed 的主题筛选按公众号订阅归属公众号文章", async (
       title: "同作者的其他信源",
       url: "https://example.com/bili-same-author",
       author: "数字生命卡兹克",
-      publishedAt: "2026-04-03T00:00:00Z",
+      publishedAt: daysAgoIso(1),
     }),
   ]);
   assert.equal(otherSource.status, 200);
@@ -354,10 +364,10 @@ test("/api/feed 的 q 搜标题和简介、英文大小写不敏感，%/_ 按字
   const tagB = await createTag(server, topicB, "搜索标签 B");
 
   const pushed = await push(server, "x", [
-    item({ title: "Agent 入门", summary: "讲工具使用", tagIds: [tagA], publishedAt: "2026-03-01T00:00:00Z" }),
-    item({ title: "闲聊", summary: "关于 aGeNt 的讨论", tagIds: [tagA], publishedAt: "2026-03-02T00:00:00Z" }),
-    item({ title: "百分号 %_ 特殊", tagIds: [tagB], publishedAt: "2026-03-03T00:00:00Z" }),
-    item({ title: "无关条目", summary: "没有关键词", tagIds: [tagB], publishedAt: "2026-03-04T00:00:00Z" }),
+    item({ title: "Agent 入门", summary: "讲工具使用", tagIds: [tagA], publishedAt: daysAgoIso(4) }),
+    item({ title: "闲聊", summary: "关于 aGeNt 的讨论", tagIds: [tagA], publishedAt: daysAgoIso(3) }),
+    item({ title: "百分号 %_ 特殊", tagIds: [tagB], publishedAt: daysAgoIso(2) }),
+    item({ title: "无关条目", summary: "没有关键词", tagIds: [tagB], publishedAt: daysAgoIso(1) }),
   ]);
   assert.equal(pushed.status, 200);
 
@@ -450,7 +460,7 @@ test("/api/items/:id 返回详情，未知编号返回 404", async (t) => {
       title: "详情标题",
       url: "https://example.com/detail",
       author: "作者",
-      publishedAt: "2026-03-01T12:00:00Z",
+      publishedAt: daysAgoIso(2),
       summary: "简介",
       content: "全文内容",
       transcript: "字幕内容",

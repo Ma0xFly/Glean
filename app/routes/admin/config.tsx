@@ -143,6 +143,7 @@ function applyIntent(db: DatabaseSync, intent: string, form: FormData): void {
       updateSettings(db, {
         xSearchIntervalSeconds: optionalNumber(form, "xSearchIntervalSeconds"),
         xKeywordLimit: optionalNumber(form, "xKeywordLimit"),
+        maxAgeDays: optionalNumber(form, "maxAgeDays"),
       });
       return;
     case "model.pickMinScore": {
@@ -887,8 +888,23 @@ export default function AdminConfig() {
                 />
               </Field>
             </div>
+            <div className="w-64">
+              <Field label="时效门槛（发布超过 N 天淘汰）">
+                <Input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  step={1}
+                  name="maxAgeDays"
+                  defaultValue={snapshot.settings.maxAgeDays}
+                />
+              </Field>
+            </div>
             <Button type="submit">保存设置</Button>
           </Form>
+          <p className="mt-3 text-[12px] leading-relaxed text-ink-4">
+            发布时间早于 N 天的条目判为超出范围，默认 20；修改后立即重判已有条目。
+          </p>
         </Card>
       </div>
     </AdminPage>

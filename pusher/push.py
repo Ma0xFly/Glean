@@ -16,7 +16,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -33,6 +33,7 @@ DEFAULT_WINDOW_DAYS = 30
 DEFAULT_FETCH_LIMIT = 20
 DEFAULT_X_KEYWORD_LIMIT = 6
 DEFAULT_X_SEARCH_INTERVAL_SECONDS = 30
+DEFAULT_MAX_AGE_DAYS = 20
 DEFAULT_WECHAT_API_BASE = "http://127.0.0.1:8000"
 DEFAULT_WECHAT_SSH_BIN = "ssh"
 DEFAULT_WECHAT_SSH_ALIAS = "tencent"
@@ -105,6 +106,8 @@ class Settings:
     wechat_ssh_bin: str
     wechat_ssh_alias: str
     zlzchat_api_key: str
+    # 来自 /api/ingest/config，取到配置后在 main 里替换；缺失时退回默认 20 天。
+    max_age_days: int = DEFAULT_MAX_AGE_DAYS
 
 
 @dataclass(frozen=True)
@@ -622,6 +625,14 @@ def _parse_x_since_date(value: object) -> date | None:
         return None
 
 
+def _normalize_utc(parsed: datetime | None) -> datetime | None:
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
 def parse_x_published_at(value: object) -> datetime | None:
     """X 的发布时间形如 Wed Dec 02 12:31:41 +0000 2026；解析不了就当未知。"""
     if not isinstance(value, str) or not value.strip():
@@ -630,11 +641,7 @@ def parse_x_published_at(value: object) -> datetime | None:
         parsed = parsedate_to_datetime(value.strip())
     except (TypeError, ValueError, OverflowError):
         return None
-    if parsed is None:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+    return _normalize_utc(parsed)
 
 
 def _x_id_from_url(url: str) -> str | None:
@@ -822,6 +829,33 @@ def collect_x(keywords: list[dict], config: dict, settings: Settings) -> tuple[l
         for problem in problems:
             record_keyword_error(errors, label, problem)
     return items, errors
+
+
+def parse_published_at(value: object) -> datetime | None:
+    """解析条目的 publishedAt；缺失或解析不了都返回 None，调用方按“未知放行”处理。"""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            parsed = parsedate_to_datetime(text)
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return _normalize_utc(parsed)
+
+
+def filter_recent_items(items: list[dict], max_age_days: int) -> list[dict]:
+    """丢弃发布时间严格早于 now - max_age_days 的条目；未知发布时间放行。"""
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max_age_days)
+    kept: list[dict] = []
+    for item in items:
+        published = parse_published_at(item.get("publishedAt")) if isinstance(item, dict) else None
+        if published is not None and published < cutoff:
+            continue
+        kept.append(item)
+    return kept
 
 
 def parse_wechat_published_at(value: object) -> str | None:
@@ -1243,8 +1277,10 @@ def run_source(source: str, keywords: list[dict], config: dict, settings: Settin
         message = f"采集异常：{exc}"
         log_error(message)
         items, errors = [], [message]
-    stats.collected = len(items)
     stats.errors.extend(errors)
+    # 推送前先按服务端时效门槛丢掉超龄条目：既省服务端模型判断，也避免给老视频取字幕。
+    items = filter_recent_items(items, settings.max_age_days)
+    stats.collected = len(items)
 
     has_transcripts = source in TRANSCRIPT_FETCHERS
     if has_transcripts and settings.bilibili_subtitle_mode == "inline" and items:
@@ -1364,6 +1400,10 @@ def main() -> int:
 
     try:
         config = fetch_config(settings)
+        settings = replace(
+            settings,
+            max_age_days=_positive_int_or(config.get("maxAgeDays"), DEFAULT_MAX_AGE_DAYS, "maxAgeDays"),
+        )
     except Exception as exc:
         print(f"从服务端取配置失败：{exc}", file=sys.stderr)
         return 1

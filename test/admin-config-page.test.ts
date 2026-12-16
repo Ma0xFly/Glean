@@ -159,6 +159,9 @@ test("后台配置页三层折叠可读，标签和关键词停用只影响采�
   );
   assert.ok(markup.includes("监控的公众号"));
   assert.ok(markup.includes("采集设置"));
+  assert.ok(markup.includes('name="maxAgeDays"'));
+  assert.ok(markup.includes("时效门槛（发布超过 N 天淘汰）"));
+  assert.ok(markup.includes("发布时间早于 N 天的条目判为超出范围，默认 20"));
 
   // 停用关键词：采集配置不再返回它，后台仍能看到并重新启用。
   const disabledKeyword = await postConfigForm(server, {

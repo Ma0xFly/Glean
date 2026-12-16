@@ -124,24 +124,37 @@ const settingsSchema = z
       .min(1, "X 关键词总数上限至少 1 个")
       .max(500, "X 关键词总数上限最多 500 个")
       .optional(),
+    maxAgeDays: z
+      .number()
+      .int({ error: "时效门槛必须是整数天" })
+      .min(1, "时效门槛至少 1 天")
+      .max(3650, "时效门槛最多 3650 天")
+      .optional(),
   })
-  .refine((value) => value.xSearchIntervalSeconds !== undefined || value.xKeywordLimit !== undefined, {
-    message: "没有要更新的设置项",
-  });
+  .refine(
+    (value) =>
+      value.xSearchIntervalSeconds !== undefined ||
+      value.xKeywordLimit !== undefined ||
+      value.maxAgeDays !== undefined,
+    { message: "没有要更新的设置项" },
+  );
 
 export interface SettingsConfig {
   xSearchIntervalSeconds: number;
   xKeywordLimit: number;
+  maxAgeDays: number;
 }
 
 export const DEFAULT_SETTINGS: SettingsConfig = {
   xSearchIntervalSeconds: 30,
   xKeywordLimit: 6,
+  maxAgeDays: 20,
 };
 
 const SETTING_KEYS = {
   xSearchIntervalSeconds: "x_search_interval_seconds",
   xKeywordLimit: "x_keyword_limit",
+  maxAgeDays: "max_age_days",
 } as const;
 
 const DEFAULT_TOPIC_ORDER = "favorite" as const;
@@ -245,6 +258,7 @@ export interface IngestConfig {
   }[];
   xSearchIntervalSeconds: number;
   xKeywordLimit: number;
+  maxAgeDays: number;
 }
 
 interface IdRow {
@@ -338,6 +352,7 @@ export function readSettings(db: DatabaseSync): SettingsConfig {
   return {
     xSearchIntervalSeconds: readPositive(SETTING_KEYS.xSearchIntervalSeconds, DEFAULT_SETTINGS.xSearchIntervalSeconds),
     xKeywordLimit: readPositive(SETTING_KEYS.xKeywordLimit, DEFAULT_SETTINGS.xKeywordLimit),
+    maxAgeDays: readPositive(SETTING_KEYS.maxAgeDays, DEFAULT_SETTINGS.maxAgeDays),
   };
 }
 
@@ -830,6 +845,11 @@ export function updateSettings(db: DatabaseSync, input: unknown): SettingsConfig
   }
   if (data.xKeywordLimit !== undefined) {
     upsert.run(SETTING_KEYS.xKeywordLimit, String(data.xKeywordLimit));
+  }
+  if (data.maxAgeDays !== undefined) {
+    upsert.run(SETTING_KEYS.maxAgeDays, String(data.maxAgeDays));
+    // 时效门槛改完立刻作用到存量条目；重判内部直接读 settings，不依赖这里的返回值。
+    recomputeAllItems(db);
   }
   return readSettings(db);
 }

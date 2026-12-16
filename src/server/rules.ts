@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import { badRequest, readJsonBody } from "./http.ts";
-import { createScreeningEvaluator } from "./screening.ts";
+import { createScreeningEvaluator, readMaxAgeDays } from "./screening.ts";
 
 /**
  * 屏蔽规则与例外规则。
@@ -391,6 +391,8 @@ function rulesFingerprint(db: DatabaseSync): string {
       .all() as unknown as { match_type: string; pattern: string; scope: string; enabled: number }[];
     for (const row of rows) parts.push(`${kind}|${row.match_type}|${row.pattern}|${row.scope}|${row.enabled}`);
   }
+  // 把时效门槛也纳入指纹：新版本上线后旧指纹必然不一致，首次启动会重判一次存量条目。
+  parts.push(`max_age_days|${readMaxAgeDays(db)}`);
   return createHash("sha256").update(parts.join("\n"), "utf8").digest("hex");
 }
 

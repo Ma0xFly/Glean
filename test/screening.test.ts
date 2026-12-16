@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { ensureRulesConsistent } from "../src/server/rules.ts";
 import { startTestServer, type TestServer } from "./helpers.ts";
 
 const TOKEN = "screening-test-token";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function daysAgoIso(days: number): string {
+  return new Date(Date.now() - days * DAY_MS).toISOString();
+}
 
 interface JsonResult<T> {
   status: number;
@@ -118,6 +124,15 @@ async function saveLimit(
 async function deleteLimit(server: TestServer, id: number): Promise<void> {
   const response = await requestJson(`${server.baseUrl}/api/admin/engagement-limits/${id}`, { method: "DELETE" });
   assert.equal(response.status, 200);
+}
+
+async function updateSettings(server: TestServer, body: Record<string, unknown>): Promise<void> {
+  const response = await requestJson(`${server.baseUrl}/api/admin/settings`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
 }
 
 async function createRule(server: TestServer, body: Record<string, unknown>): Promise<{ id: number }> {
@@ -369,13 +384,13 @@ test("反馈决定位置：👍 救回后上下限和无关规则重判都不再
   const pushed = await push(server, "bilibili", [
     item({
       title: "被误伤的条目",
-      publishedAt: "2026-05-01T00:00:00Z",
+      publishedAt: daysAgoIso(2),
       engagement: { favorite: 500 },
       tagIds: [tagA],
     }),
     item({
       title: "点过踩的条目",
-      publishedAt: "2026-05-02T00:00:00Z",
+      publishedAt: daysAgoIso(1),
       engagement: { favorite: 500 },
       tagIds: [tagA],
     }),
@@ -455,13 +470,13 @@ test("重判纠正历史状态：有 👍 的 out_of_range 变回空原因，有
   const pushed = await push(server, "bilibili", [
     item({
       title: "后来点了赞",
-      publishedAt: "2026-05-01T00:00:00Z",
+      publishedAt: daysAgoIso(1),
       engagement: { favorite: 500 },
       tagIds: [tagId],
     }),
     item({
       title: "后来点了踩",
-      publishedAt: "2026-05-02T00:00:00Z",
+      publishedAt: daysAgoIso(2),
       engagement: { favorite: 500 },
       tagIds: [tagId],
     }),
@@ -530,21 +545,21 @@ test("下限为空不做数字筛选、上限也不生效；多标签里有一�
     // 收藏 500 高于上限 100，但下限为空时这个标签整个不筛选，情报里能看到。
     item({
       title: "下限为空",
-      publishedAt: "2026-05-01T00:00:00Z",
+      publishedAt: daysAgoIso(1),
       engagement: { favorite: 500 },
       tagIds: [upperOnly],
     }),
     // 多标签里只要有一个标签下限为空，整条不做数字筛选，另一个标签的上下限也不生效。
     item({
       title: "多标签含下限为空",
-      publishedAt: "2026-05-02T00:00:00Z",
+      publishedAt: daysAgoIso(2),
       engagement: { favorite: 50 },
       tagIds: [bothBounds, upperOnly],
     }),
     // 上下限都填了时行为不变：低于下限仍然落选。
     item({
       title: "低于下限",
-      publishedAt: "2026-05-03T00:00:00Z",
+      publishedAt: daysAgoIso(3),
       engagement: { favorite: 50 },
       tagIds: [bothBounds],
     }),
@@ -570,13 +585,13 @@ test("落选接口按原因、信源、标签筛选，坏参数返回 400，详�
   const pushed = await push(server, "bilibili", [
     item({
       title: "B站超出",
-      publishedAt: "2026-04-01T00:00:00Z",
+      publishedAt: daysAgoIso(4),
       engagement: { favorite: 100 },
       tagIds: [tagA],
     }),
     item({
       title: "被屏蔽的",
-      publishedAt: "2026-04-03T00:00:00Z",
+      publishedAt: daysAgoIso(2),
       engagement: { favorite: 5000 },
       tagIds: [tagA],
     }),
@@ -589,13 +604,13 @@ test("落选接口按原因、信源、标签筛选，坏参数返回 400，详�
   const pushedX = await push(server, "x", [
     item({
       title: "X超出",
-      publishedAt: "2026-04-02T00:00:00Z",
+      publishedAt: daysAgoIso(3),
       engagement: { like: 100 },
       tagIds: [tagB],
     }),
     item({
       title: "点过踩的",
-      publishedAt: "2026-04-04T00:00:00Z",
+      publishedAt: daysAgoIso(1),
       engagement: { like: 5000 },
       tagIds: [tagB],
     }),
@@ -663,4 +678,118 @@ test("落选接口按原因、信源、标签筛选，坏参数返回 400，详�
 
   const detail = await itemDetail(server, pushedId(pushed, 0));
   assert.equal(detail.rejectionReason, "out_of_range");
+});
+
+test("发布时间超过时效门槛判为 out_of_range；正好 20 天、未知时间放行", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const fixedNow = Date.parse("2026-12-16T12:00:00.000Z");
+  const originalNow = Date.now;
+  Date.now = () => fixedNow;
+  let pushed: IngestResponse;
+  try {
+    pushed = await push(server, "bilibili", [
+      item({ title: "正好 20 天", publishedAt: new Date(fixedNow - 20 * DAY_MS).toISOString() }),
+      item({ title: "超过 20 天 1 毫秒", publishedAt: new Date(fixedNow - 20 * DAY_MS - 1).toISOString() }),
+      item({ title: "19 天内", publishedAt: new Date(fixedNow - 19 * DAY_MS).toISOString() }),
+      item({ title: "没有发布时间" }),
+      item({ title: "时间解析不了", publishedAt: "not-a-date" }),
+    ]);
+  } finally {
+    Date.now = originalNow;
+  }
+
+  assert.equal((await itemDetail(server, pushedId(pushed, 0))).rejectionReason, null);
+  assert.equal((await itemDetail(server, pushedId(pushed, 1))).rejectionReason, "out_of_range");
+  assert.equal((await itemDetail(server, pushedId(pushed, 2))).rejectionReason, null);
+  assert.equal((await itemDetail(server, pushedId(pushed, 3))).rejectionReason, null);
+  assert.equal((await itemDetail(server, pushedId(pushed, 4))).rejectionReason, null);
+
+  assert.deepEqual((await freshTitles(server)).sort(), ["19 天内", "时间解析不了", "没有发布时间", "正好 20 天"].sort());
+  assert.deepEqual(
+    (await rejectedFeed(server)).map((entry) => [entry.title, entry.rejectionReason]),
+    [["超过 20 天 1 毫秒", "out_of_range"]],
+  );
+});
+
+test("修改 maxAgeDays 后存量条目立即按新门槛重判", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const pushed = await push(server, "bilibili", [
+    item({ title: "10 天前的条目", publishedAt: daysAgoIso(10) }),
+  ]);
+  const id = pushedId(pushed, 0);
+  assert.equal((await itemDetail(server, id)).rejectionReason, null);
+
+  await updateSettings(server, { maxAgeDays: 5 });
+  assert.equal((await itemDetail(server, id)).rejectionReason, "out_of_range");
+  assert.deepEqual(await freshTitles(server), []);
+  assert.deepEqual(
+    (await rejectedFeed(server, "&reason=out_of_range")).map((entry) => entry.title),
+    ["10 天前的条目"],
+  );
+
+  // 门槛放宽后同一个条目要恢复，不能残留旧的 out_of_range。
+  await updateSettings(server, { maxAgeDays: 15 });
+  assert.equal((await itemDetail(server, id)).rejectionReason, null);
+  assert.deepEqual(await freshTitles(server), ["10 天前的条目"]);
+  assert.deepEqual(await rejectedFeed(server), []);
+});
+
+test("启动时按当前 max_age_days 重判旧版本遗留的存量条目", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const pushed = await push(server, "bilibili", [
+    item({ title: "升级前的旧条目", publishedAt: daysAgoIso(1) }),
+  ]);
+  const id = pushedId(pushed, 0);
+  assert.equal((await itemDetail(server, id)).rejectionReason, null);
+
+  withDb(server.dbPath, (db) => {
+    db.prepare("UPDATE items SET published_at = ?, rejection_reason = NULL WHERE id = ?").run(daysAgoIso(30), id);
+    // 模拟升级前的规则指纹（旧版本只对规则表做哈希，无规则时是空串哈希）。
+    const legacyFingerprint = createHash("sha256").update("", "utf8").digest("hex");
+    db.prepare(
+      `INSERT INTO settings (key, value, updated_at)
+       VALUES ('rules_fingerprint', ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+    ).run(legacyFingerprint);
+    ensureRulesConsistent(db);
+  });
+
+  assert.equal((await itemDetail(server, id)).rejectionReason, "out_of_range");
+  assert.deepEqual(await freshTitles(server), []);
+});
+
+test("有反馈的老条目行为不变：👍 不写 out_of_range，👎 仍是 disliked", async (t) => {
+  const server = await startTestServer({ ingestToken: TOKEN });
+  t.after(() => server.close());
+
+  const pushed = await push(server, "bilibili", [
+    item({ title: "老条目点过赞", publishedAt: daysAgoIso(30) }),
+    item({ title: "老条目点过踩", publishedAt: daysAgoIso(30) }),
+  ]);
+  const upId = pushedId(pushed, 0);
+  const downId = pushedId(pushed, 1);
+  assert.equal((await itemDetail(server, upId)).rejectionReason, "out_of_range");
+  assert.equal((await itemDetail(server, downId)).rejectionReason, "out_of_range");
+
+  await feedback(server, upId, "up", "有用");
+  await feedback(server, downId, "down", "不感兴趣");
+  assert.equal((await itemDetail(server, upId)).rejectionReason, null);
+  assert.equal((await itemDetail(server, downId)).rejectionReason, "disliked");
+
+  // 再次触发全库重判：老条目仍然超龄，但不能覆盖反馈决定的落点。
+  await updateSettings(server, { maxAgeDays: 20 });
+  assert.equal((await itemDetail(server, upId)).rejectionReason, null);
+  assert.equal((await itemDetail(server, downId)).rejectionReason, "disliked");
+  assert.deepEqual(await likedTitles(server), ["老条目点过赞"]);
+  assert.deepEqual(
+    (await rejectedFeed(server, "&reason=disliked")).map((entry) => entry.title),
+    ["老条目点过踩"],
+  );
+  assert.deepEqual(await rejectedFeed(server, "&reason=out_of_range"), []);
 });
