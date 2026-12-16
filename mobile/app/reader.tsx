@@ -16,6 +16,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
+import { canOpenWechatApp, isHttpUrl, openWechatApp } from "../src/deeplink";
 import { useTheme } from "../src/theme";
 
 // 普通 Chrome Mobile UA，不能带 WebView 的 "; wv" 标记；微信风控更容易拦 WebView UA。
@@ -66,7 +67,8 @@ export default function ReaderScreen() {
   const params = useLocalSearchParams<{ url?: string | string[]; title?: string | string[] }>();
   const rawUrl = Array.isArray(params.url) ? params.url[0] : params.url;
   const rawTitle = Array.isArray(params.title) ? params.title[0] : params.title;
-  const url = rawUrl && /^https?:\/\//i.test(rawUrl.trim()) ? rawUrl.trim() : null;
+  const trimmedUrl = rawUrl?.trim() ?? "";
+  const url = trimmedUrl && isHttpUrl(trimmedUrl) ? trimmedUrl : null;
   const title = rawTitle?.trim() || "公众号文章";
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -118,24 +120,15 @@ export default function ReaderScreen() {
       return;
     }
 
-    // Android 11+ 需要 AndroidManifest 的 <queries> 声明才能准确探测 scheme。
-    let canOpenWechat = false;
-    try {
-      canOpenWechat = await Linking.canOpenURL("weixin://");
-    } catch {
-      canOpenWechat = false;
-    }
+    const canOpenWechat = await canOpenWechatApp();
     if (!canOpenWechat) {
       notify("已复制链接（未安装微信）");
       return;
     }
 
     notify("已复制链接，去微信粘贴打开");
-    try {
-      await Linking.openURL("weixin://");
-    } catch {
-      notify("未安装微信，已复制链接");
-    }
+    const opened = await openWechatApp();
+    if (!opened) notify("未安装微信，已复制链接");
   };
 
   const openInBrowser = async () => {
