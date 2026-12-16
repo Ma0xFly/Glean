@@ -23,14 +23,14 @@ import { registerModelSettingsRoutes } from "./model-settings.ts";
 import { registerReadRoutes } from "./reads.ts";
 import { ensureRulesConsistent, registerRuleRoutes } from "./rules.ts";
 import { registerRunRoutes } from "./runs.ts";
-import { isAuthExemptPath } from "./request.ts";
+import { ASSET_PREFIX, ICON_PREFIX, isAuthExemptPath, STATIC_FILES } from "./request.ts";
 
 export interface AppOptions {
   db: DatabaseSync;
   ingestToken: string | undefined;
   /** 设置了才启用口令登录；未设置时保持页面和接口公开。 */
   appPassword?: string;
-  /** 生产模式下由同一个进程提供 build/client；开发模式交给 Vite。 */
+  /** 静态文件根目录（生产 build/client；开发模式用 public 提供图标等）。 */
   staticRoot?: string;
 }
 
@@ -205,12 +205,12 @@ export function createApp({ db, ingestToken, appPassword, staticRoot }: AppOptio
 
   if (staticRoot) {
     // 只有带哈希的构建资源走静态文件；其余路径交给 React Router 渲染。
-    app.use("/assets/*", serveStatic({ root: staticRoot }));
+    app.use(`${ASSET_PREFIX}*`, serveStatic({ root: staticRoot }));
     // 品牌图标从 public/ 拷到 build/client 根；不在这里放行的话会被当成路由 404。
-    for (const file of ["/favicon.ico", "/favicon-32.png", "/apple-touch-icon.png"]) {
+    for (const file of STATIC_FILES) {
       app.use(file, serveStatic({ root: staticRoot }));
     }
-    app.use("/icons/*", serveStatic({ root: staticRoot }));
+    app.use(`${ICON_PREFIX}*`, serveStatic({ root: staticRoot }));
   }
 
   return app;

@@ -15,19 +15,30 @@ export function isApiPath(pathname: string): boolean {
   return pathname === "/health" || pathname.startsWith("/api/");
 }
 
+export const ASSET_PREFIX = "/assets/";
+export const ICON_PREFIX = "/icons/";
 // 图标等公开静态文件（public/ 拷进 build/client）：同样交给 Hono 的静态中间件，
 // 不补这一条的话会落进 React Router 被当成路由 404。
-const STATIC_FILES = new Set(["/favicon.ico", "/favicon-32.png", "/apple-touch-icon.png"]);
+export const STATIC_FILES = ["/favicon.ico", "/favicon-32.png", "/apple-touch-icon.png"] as const;
+const STATIC_FILE_SET: Record<string, true> = {
+  "/favicon.ico": true,
+  "/favicon-32.png": true,
+  "/apple-touch-icon.png": true,
+};
 
-function isStaticPath(pathname: string): boolean {
-  return pathname.startsWith("/assets/") || pathname.startsWith("/icons/") || STATIC_FILES.has(pathname);
+export function isStaticPath(pathname: string): boolean {
+  return pathname.startsWith(ASSET_PREFIX) || pathname.startsWith(ICON_PREFIX) || STATIC_FILE_SET[pathname] === true;
 }
 
-const LOGIN_PATHS = new Set(["/login", "/logout"]);
+const LOGIN_PATHS: Record<string, true> = { "/login": true, "/logout": true };
+
+export function isLoginPath(pathname: string): boolean {
+  return LOGIN_PATHS[pathname] === true;
+}
 
 /** 由 Hono 处理的路径；包含静态资源，createServerHandler 据此直接分发而不落入页面路由。 */
 export function isServerPath(pathname: string): boolean {
-  return isApiPath(pathname) || isStaticPath(pathname) || LOGIN_PATHS.has(pathname);
+  return isApiPath(pathname) || isStaticPath(pathname) || isLoginPath(pathname);
 }
 
 const AUTH_EXEMPT_EXACT: Record<string, true> = {
@@ -38,7 +49,7 @@ const AUTH_EXEMPT_EXACT: Record<string, true> = {
 
 /** 不做会话校验的路径：公开的健康检查、App 登录换令牌、登录登出、静态资源，以及自带 INGEST_TOKEN 鉴权的入库接口。 */
 export function isAuthExemptPath(pathname: string): boolean {
-  return LOGIN_PATHS.has(pathname) || AUTH_EXEMPT_EXACT[pathname] === true || pathname.startsWith("/api/ingest/") || isStaticPath(pathname);
+  return isLoginPath(pathname) || AUTH_EXEMPT_EXACT[pathname] === true || pathname.startsWith("/api/ingest/") || isStaticPath(pathname);
 }
 
 /**

@@ -8,7 +8,7 @@ import type { ViteDevServer } from "vite";
 import { createApp } from "./app.ts";
 import { openDatabase } from "./db.ts";
 import { createModelRunner, DEFAULT_REQUEST_TIMEOUT_MS } from "./model.ts";
-import { createServerHandler, isApiPath, type WebHandler } from "./request.ts";
+import { createServerHandler, isApiPath, isLoginPath, isStaticPath, type WebHandler } from "./request.ts";
 import { withResponsePolish } from "./response-polish.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
@@ -55,7 +55,8 @@ const app = createApp({
   db,
   ingestToken: INGEST_TOKEN,
   appPassword: APP_PASSWORD,
-  staticRoot: IS_PRODUCTION ? path.join(ROOT, "build/client") : undefined,
+  // 开发模式也由 Hono 提供 public 下的图标/favicon，让它们同样经过响应包装器。
+  staticRoot: path.join(ROOT, IS_PRODUCTION ? "build/client" : "public"),
 });
 const modelRunner =
   MODEL_SCREENING_NAME && MODEL_SCORING_NAME
@@ -77,8 +78,8 @@ const nodeHandler = getRequestListener(withResponsePolish(createServerHandler(ap
 if (vite) {
   httpServer.on("request", (req, res) => {
     const pathname = (req.url ?? "/").split("?")[0]!;
-    // 开发模式静态路径必须走 Vite：public/ 由 Vite 提供，而 createApp 开发模式没有 staticRoot。
-    if (isApiPath(pathname) || pathname === "/login" || pathname === "/logout") {
+    // 开发模式接口与公开静态文件走 Hono（经响应包装器）；其余页面和 Vite 模块交给 Vite。
+    if (isApiPath(pathname) || isLoginPath(pathname) || isStaticPath(pathname)) {
       void nodeHandler(req, res);
       return;
     }

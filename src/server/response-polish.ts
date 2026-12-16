@@ -2,21 +2,16 @@ import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { createGzip } from "node:zlib";
+import { ASSET_PREFIX, isLoginPath, isStaticPath, type WebHandler } from "./request.ts";
 
-const STATIC_DAY_FILES: Record<string, true> = {
-  "/favicon.ico": true,
-  "/favicon-32.png": true,
-  "/apple-touch-icon.png": true,
-};
-const LOGIN_PATHS: Record<string, true> = { "/login": true, "/logout": true };
 const COMPRESSIBLE_TYPES: Record<string, true> = {
   "application/json": true,
   "application/javascript": true,
   "application/xml": true,
   "image/svg+xml": true,
 };
-
-type HttpHandler = (request: Request) => Promise<Response>;
+const STATIC_CACHE_IMMUTABLE = "public, max-age=31536000, immutable";
+const STATIC_CACHE_DAY = "public, max-age=86400";
 
 function mediaType(contentType: string | null): string {
   return (contentType ?? "").split(";", 1)[0]!.trim().toLowerCase();
@@ -28,7 +23,7 @@ function isCompressibleType(contentType: string | null): boolean {
 }
 
 /** 解析 Accept-Encoding：显式 gzip 且 q 不为 0 才压，避免忽略 q=0 把客户端明确拒绝的格式发回去。 */
-export function acceptsGzip(header: string | null): boolean {
+function acceptsGzip(header: string | null): boolean {
   if (!header) return false;
   let wildcard = false;
   for (const part of header.split(",")) {
@@ -49,15 +44,17 @@ export function acceptsGzip(header: string | null): boolean {
   return wildcard;
 }
 
-function ensureVary(headers: Headers, token: string): void {
+/** 返回是否修改了响应头，方便调用方决定要不要重建 Response。 */
+function ensureVary(headers: Headers, token: string): boolean {
   const existing = headers.get("vary");
   if (!existing) {
     headers.set("Vary", token);
-    return;
+    return true;
   }
   const tokens = existing.split(",").map((value) => value.trim().toLowerCase());
-  if (tokens.includes("*") || tokens.includes(token.toLowerCase())) return;
+  if (tokens.includes("*") || tokens.includes(token.toLowerCase())) return false;
   headers.set("Vary", `${existing}, ${token}`);
+  return true;
 }
 
 function etagFromBuffer(buffer: ArrayBuffer): string {
@@ -66,11 +63,13 @@ function etagFromBuffer(buffer: ArrayBuffer): string {
 }
 
 /**
- * 静态文件的 ETag 只依赖元数据（路径/大小/Last-Modified），不读整份 body，
+ * 静态文件的 ETag 只依赖元数据（路径/完整大小/Last-Modified），不读整份 body，
  * 这样压缩仍然可以直接流式输出，不必把大资源整个攒进内存。
  */
 function etagFromStaticHeaders(pathname: string, headers: Headers): string {
-  const basis = `${pathname}|${headers.get("last-modified") ?? ""}|${headers.get("content-length") ?? ""}`;
+  const totalFromRange = headers.get("content-range")?.split("/", 2)[1];
+  const totalSize = totalFromRange ?? headers.get("content-length") ?? "";
+  const basis = `${pathname}|${headers.get("last-modified") ?? ""}|${totalSize}`;
   const digest = createHash("sha256").update(basis).digest("base64url").slice(0, 16);
   return `W/"s-${digest}"`;
 }
@@ -88,22 +87,6 @@ function ifNoneMatchMatches(header: string | null, etag: string | null): boolean
   });
 }
 
-function isStaticLongPath(pathname: string): boolean {
-  return pathname.startsWith("/assets/");
-}
-
-function isStaticDayPath(pathname: string): boolean {
-  return pathname.startsWith("/icons/") || STATIC_DAY_FILES[pathname] === true;
-}
-
-function isStaticPath(pathname: string): boolean {
-  return isStaticLongPath(pathname) || isStaticDayPath(pathname);
-}
-
-function isLoginPath(pathname: string): boolean {
-  return LOGIN_PATHS[pathname] === true;
-}
-
 function isEtagApiPath(pathname: string): boolean {
   return pathname === "/api/feed" || pathname.startsWith("/api/feed/") || /^\/api\/items\/[^/]+$/.test(pathname);
 }
@@ -118,6 +101,11 @@ function shouldEtagResponse(request: Request, pathname: string, response: Respon
 function cancelBody(response: Response): void {
   // 304 不再读取原 body；主动取消，避免静态文件流一直挂到 GC。
   if (response.body) void response.body.cancel().catch(() => {});
+}
+
+function notModified(response: Response, headers: Headers): Response {
+  headers.delete("content-length");
+  return new Response(null, { status: 304, statusText: response.statusText, headers });
 }
 
 /** 只预读第一块判断是否为空，之后直接流式压缩，不把完整 body 攒进内存。 */
@@ -151,6 +139,7 @@ export async function polishResponse(request: Request, response: Response): Prom
   const { pathname } = new URL(request.url);
   const headers = new Headers(response.headers);
   const contentType = headers.get("content-type");
+  const compressibleType = isCompressibleType(contentType);
   let headersModified = false;
 
   const setHeader = (name: string, value: string): void => {
@@ -164,16 +153,18 @@ export async function polishResponse(request: Request, response: Response): Prom
     headersModified = true;
   };
 
-  if (request.method === "GET" && isStaticPath(pathname) && (response.status === 200 || response.status === 304)) {
-    setHeader(
-      "Cache-Control",
-      isStaticLongPath(pathname) ? "public, max-age=31536000, immutable" : "public, max-age=86400",
-    );
+  if (
+    request.method === "GET" &&
+    isStaticPath(pathname) &&
+    (response.status === 200 || response.status === 206 || response.status === 304)
+  ) {
+    // 构建产物文件名带内容 hash，可一年 immutable；图标/favicon 文件名不变，只缓存一天。
+    setHeader("Cache-Control", pathname.startsWith(ASSET_PREFIX) ? STATIC_CACHE_IMMUTABLE : STATIC_CACHE_DAY);
     if (!headers.has("etag")) setHeader("ETag", etagFromStaticHeaders(pathname, headers));
+    if (compressibleType && ensureVary(headers, "Accept-Encoding")) headersModified = true;
     if (response.status === 200 && ifNoneMatchMatches(request.headers.get("if-none-match"), headers.get("etag"))) {
       cancelBody(response);
-      deleteHeader("content-length");
-      return new Response(null, { status: 304, statusText: response.statusText, headers });
+      return notModified(response, headers);
     }
   }
 
@@ -186,29 +177,30 @@ export async function polishResponse(request: Request, response: Response): Prom
     const etag = etagFromBuffer(buffer);
     setHeader("ETag", etag);
     setHeader("Cache-Control", "private, no-cache");
+    if (compressibleType && ensureVary(headers, "Accept-Encoding")) headersModified = true;
     if (ifNoneMatchMatches(request.headers.get("if-none-match"), etag)) {
-      deleteHeader("content-length");
-      return new Response(null, { status: 304, statusText: response.statusText, headers });
+      return notModified(response, headers);
     }
     workingBody = buffer.byteLength > 0 ? new Response(buffer).body : null;
     bodyModified = true;
   } else {
     const status = response.status;
     const isRedirect = status >= 300 && status < 400 && status !== 304;
-    if (
-      request.method !== "GET" ||
-      isLoginPath(pathname) ||
-      isRedirect ||
-      status >= 400
-    ) {
+    if (request.method !== "GET" || isLoginPath(pathname) || isRedirect || status >= 400) {
       setHeader("Cache-Control", "no-store");
     }
+  }
+
+  // Vary 描述的是表示协商（同一 URL 可能返回 gzip/明文），所以 200 和 304 都要带，
+  // 不能只在真正压缩时才加；未知状态（如 206）不参与这里的编码协商。
+  if ((response.status === 200 || response.status === 304) && compressibleType) {
+    if (ensureVary(headers, "Accept-Encoding")) headersModified = true;
   }
 
   const compressible =
     response.status === 200 &&
     !headers.has("content-encoding") &&
-    isCompressibleType(contentType) &&
+    compressibleType &&
     workingBody !== null &&
     headers.get("content-length") !== "0";
   if (compressible && workingBody && acceptsGzip(request.headers.get("accept-encoding"))) {
@@ -216,7 +208,6 @@ export async function polishResponse(request: Request, response: Response): Prom
     if (compressed) {
       deleteHeader("content-length");
       setHeader("Content-Encoding", "gzip");
-      ensureVary(headers, "Accept-Encoding");
       return new Response(compressed, {
         status: response.status,
         statusText: response.statusText,
@@ -238,6 +229,6 @@ export async function polishResponse(request: Request, response: Response): Prom
   return response;
 }
 
-export function withResponsePolish(handler: HttpHandler): HttpHandler {
+export function withResponsePolish(handler: WebHandler): WebHandler {
   return async (request) => polishResponse(request, await handler(request));
 }

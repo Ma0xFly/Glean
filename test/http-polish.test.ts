@@ -159,6 +159,7 @@ test("gzip：JSON 与流式 HTML 压缩、解压一致，无 gzip 客户端不�
   const plainFeed = await rawRequest(server, "/api/feed?view=fresh", { headers: { cookie } });
   assert.equal(plainFeed.status, 200);
   assert.equal(header(plainFeed.headers, "content-encoding"), null);
+  assert.ok((header(plainFeed.headers, "vary") ?? "").toLowerCase().includes("accept-encoding"));
   assert.ok(plainFeed.body.equals(decodedFeed));
 
   const refusedFeed = await rawRequest(server, "/api/feed?view=fresh", {
@@ -180,6 +181,7 @@ test("gzip：JSON 与流式 HTML 压缩、解压一致，无 gzip 客户端不�
 
   const plainHtml = await rawRequest(server, "/page", { headers: { cookie } });
   assert.equal(header(plainHtml.headers, "content-encoding"), null);
+  assert.ok((header(plainHtml.headers, "vary") ?? "").toLowerCase().includes("accept-encoding"));
   assert.ok(plainHtml.body.toString().includes("<html"));
 
   const varied = await rawRequest(server, "/vary-page", {
@@ -237,6 +239,15 @@ test("静态资源缓存头与 ETag：assets immutable、icons/favicon 一天", 
   assert.equal(asset304.body.length, 0);
   assert.equal(header(asset304.headers, "cache-control"), "public, max-age=31536000, immutable");
   assert.match(header(asset304.headers, "etag") ?? "", /^W\/".+"$/);
+  assert.ok((header(asset304.headers, "vary") ?? "").toLowerCase().includes("accept-encoding"));
+
+  const assetRange = await rawRequest(server, "/assets/app-abc123.js", {
+    headers: { range: "bytes=0-9" },
+  });
+  assert.equal(assetRange.status, 206);
+  assert.equal(assetRange.body.length, 10);
+  assert.equal(header(assetRange.headers, "cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(header(assetRange.headers, "etag"), assetEtag);
 
   const favicon = await rawRequest(server, "/favicon.ico", {
     headers: { "accept-encoding": "gzip" },
@@ -270,6 +281,8 @@ test("ETag / 304：页面、.data、feed、item 命中返回空 body，数据变
   assert.equal(feed304.body.length, 0);
   assert.equal(header(feed304.headers, "content-encoding"), null);
   assert.equal(header(feed304.headers, "etag"), feedEtag);
+  assert.equal(header(feed304.headers, "cache-control"), "private, no-cache");
+  assert.ok((header(feed304.headers, "vary") ?? "").toLowerCase().includes("accept-encoding"));
 
   const item1 = await rawRequest(server, `/api/items/${itemId}`, { headers: { cookie } });
   assert.equal(item1.status, 200);
