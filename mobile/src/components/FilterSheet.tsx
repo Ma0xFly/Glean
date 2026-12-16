@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { FeedTopic } from "../api";
-import { useTheme } from "../theme";
+import { radii, useTheme } from "../theme";
 
 interface FilterSheetProps {
   visible: boolean;
@@ -258,8 +258,8 @@ const styles = StyleSheet.create({
   },
   sheet: {
     maxHeight: "82%",
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+    borderTopLeftRadius: radii.sheet,
+    borderTopRightRadius: radii.sheet,
     paddingHorizontal: 16,
     paddingTop: 6,
   },
@@ -315,7 +315,7 @@ const styles = StyleSheet.create({
   chip: {
     minHeight: 44,
     paddingHorizontal: 14,
-    borderRadius: 22,
+    borderRadius: radii.pill,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
@@ -337,7 +337,7 @@ const styles = StyleSheet.create({
   footerButton: {
     flex: 1,
     minHeight: 48,
-    borderRadius: 12,
+    borderRadius: radii.card,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",

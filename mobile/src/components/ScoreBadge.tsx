@@ -1,16 +1,20 @@
 import { StyleSheet, Text } from "react-native";
-import { useTheme } from "../theme";
+import { fontSizes, useTheme } from "../theme";
 
-/** 分数百分比由调用方算好传入，避免调用方和徽章各算一次「有没有分数」。 */
+/** 分数百分比由调用方算好传入；与 Web 卡片同一套语义层级：≥75 accent、50–74 中性、<50 弱化。 */
 export function ScoreBadge({ percent }: { percent: number | null }) {
   const { colors } = useTheme();
   if (percent === null) return null;
-  const highlight = percent >= 75;
+  const color = percent >= 75 ? colors.accent : percent >= 50 ? colors.ink3 : colors.ink4;
   return (
     <Text
       style={[
         styles.score,
-        { color: highlight ? colors.accent : colors.muted, fontWeight: highlight ? "700" : "500" },
+        {
+          color,
+          fontWeight: percent >= 75 ? "700" : "500",
+          textDecorationLine: percent < 50 ? "underline" : "none",
+        },
       ]}
     >
       {percent} 分
@@ -20,7 +24,7 @@ export function ScoreBadge({ percent }: { percent: number | null }) {
 
 const styles = StyleSheet.create({
   score: {
-    fontSize: 12,
+    fontSize: fontSizes.meta,
     fontVariant: ["tabular-nums"],
   },
 });

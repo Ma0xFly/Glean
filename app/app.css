@@ -83,7 +83,8 @@
   --ink: #202a30;
   --ink-2: #303c42;
   --ink-3: #59656b;
-  --ink-4: #657176;
+  /* 略压暗一档，保证在 read-bg（暖灰纸面）上仍 ≥ 4.5:1；见对比度脚本。 */
+  --ink-4: #606c71;
   --read-bg: #f0ede4;
   --read-bg-hover: #e9e5da;
   --read-ink: var(--ink);
@@ -122,7 +123,7 @@
   --ink-3: #a5b0b3;
   --ink-4: #89979d;
   --read-bg: #0f1619;
-  --read-bg-hover: #121b1e;
+  --read-bg-hover: #162024;
   --read-ink: #b3bfbf;
   --line: rgba(255, 255, 255, 0.08);
   --line-strong: rgba(255, 255, 255, 0.12);
@@ -140,7 +141,8 @@
   --ok-soft: rgba(95, 199, 154, 0.12);
   --ok-ink: #7fd1ad;
   --shadow-card: none;
-  --shadow-card-hover: none;
+  /* 暗色没有浅投影，用更深的投影 + 边框提亮区分 hover，避免浮起状态不可见。 */
+  --shadow-card-hover: 0 4px 14px rgba(0, 0, 0, 0.38);
   --shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.45);
   --selection: rgba(18, 204, 216, 0.22);
 }
@@ -260,11 +262,17 @@
   box-shadow: inset 0 0 0 1px var(--line-soft);
 }
 @utility card-hover {
-  transition: box-shadow 200ms var(--ease-out-quart), border-color 200ms, transform 200ms var(--ease-out-quart);
-  &:hover {
+  transition: box-shadow 160ms var(--ease-out-quart), border-color 160ms, transform 160ms var(--ease-out-quart);
+  &:hover,
+  &:focus-within {
     box-shadow: var(--shadow-card-hover);
     border-color: var(--line-strong);
+  }
+  &:hover {
     transform: translateY(-1px);
+  }
+  &:focus-within {
+    border-color: var(--accent);
   }
 }
 
@@ -274,20 +282,30 @@
 }
 
 @keyframes fade-up {
-  from { opacity: 0; transform: translateY(6px); }
+  from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: none; }
 }
 
 .animate-fade-up {
-  animation: fade-up 280ms var(--ease-out-quart) both;
+  animation: fade-up 160ms var(--ease-out-quart) both;
 }
 
-/* 主题切换让整页交叉淡入。 */
+@keyframes list-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.animate-list-in {
+  animation: list-in 160ms var(--ease-out-quart) both;
+}
+
+/* 主题切换和页面切换的整页交叉淡入。 */
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 200ms;
+  animation-duration: 160ms;
   animation-timing-function: cubic-bezier(0.25, 1, 0.5, 1);
 }
+
 
 @media (min-width: 961px) {
   :root {

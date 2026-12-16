@@ -24,7 +24,7 @@ import {
 } from "../api";
 import { FEED_VIEW_COPY } from "../feed-views";
 import { groupByBeijingDay } from "../format";
-import { useTheme } from "../theme";
+import { fontSizes, useTheme } from "../theme";
 import { ErrorRetry } from "./ErrorRetry";
 import { FeedCard } from "./FeedCard";
 import { FilterSheet } from "./FilterSheet";
@@ -394,9 +394,9 @@ const styles = StyleSheet.create({
   heading: {
     flexShrink: 1,
     marginRight: 6,
-    fontSize: 28,
-    fontWeight: "700",
-    letterSpacing: 0.2,
+    fontSize: fontSizes.heading,
+    fontWeight: "600",
+    letterSpacing: 0,
   },
   topActions: {
     flexDirection: "row",

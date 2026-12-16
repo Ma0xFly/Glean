@@ -5,7 +5,7 @@ import type { FeedListItem } from "../api";
 import { openItemSource } from "../deeplink";
 import { rejectionReasonLabel } from "../format";
 import { markReadOptimistically, useIsRead } from "../read-state";
-import { useTheme } from "../theme";
+import { fontSizes, radii, useTheme } from "../theme";
 import { ItemMeta } from "./ItemMeta";
 
 function tapFeedback(): void {
@@ -39,9 +39,9 @@ export function FeedCard({ item }: { item: FeedListItem }) {
       style={({ pressed }) => [
         styles.card,
         {
-          backgroundColor: read ? colors.readBg : colors.card,
-          borderColor: colors.line,
-          opacity: pressed ? 0.88 : 1,
+          backgroundColor: pressed && read ? colors.readBgHover : read ? colors.readBg : colors.card,
+          borderColor: pressed ? colors.lineStrong : colors.line,
+          opacity: pressed ? 0.9 : 1,
         },
       ]}
       accessibilityRole="button"
@@ -77,9 +77,9 @@ export function FeedCard({ item }: { item: FeedListItem }) {
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: 12,
+    borderRadius: radii.card,
     borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 15,
+    paddingHorizontal: 16,
     paddingVertical: 14,
     marginBottom: 10,
   },
@@ -88,18 +88,18 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   title: {
-    fontSize: 17,
+    fontSize: fontSizes.title,
     fontWeight: "600",
-    lineHeight: 24,
+    lineHeight: 26,
   },
   recommendation: {
     marginTop: 4,
-    fontSize: 13.5,
-    lineHeight: 20,
+    fontSize: fontSizes.body,
+    lineHeight: 24,
   },
   rejection: {
     marginTop: 6,
-    fontSize: 12.5,
+    fontSize: fontSizes.meta,
     lineHeight: 18,
   },
 });

@@ -71,22 +71,14 @@ function beijingParts(iso: string): BeijingParts | null {
   };
 }
 
-/** 卡片和详情的时间：24 小时内用相对时间，更早显示北京时间。 */
-export function formatTime(iso: string | null, now: number = Date.now()): string | null {
+/** 卡片时间与 Web 对齐：去掉「发布」二字，固定北京时间 MM-DD HH:mm，不随当前时间漂移。 */
+export function formatTime(iso: string | null): string | null {
   if (!iso) return null;
-  const time = Date.parse(iso);
-  if (Number.isNaN(time)) return null;
-
-  const diff = now - time;
-  if (diff >= 0 && diff < 60_000) return "刚刚";
-  if (diff >= 0 && diff < 3_600_000) return `${Math.max(1, Math.floor(diff / 60_000))} 分钟前`;
-  if (diff >= 0 && diff < DAY_MS) return `${Math.floor(diff / 3_600_000)} 小时前`;
-
   const parts = beijingParts(iso);
   if (!parts) return null;
-  const nowYear = beijingParts(new Date(now).toISOString())?.year;
-  if (parts.year === nowYear) return `${parts.month}月${parts.day}日 ${parts.hour}:${parts.minute}`;
-  return `${parts.year}年${parts.month}月${parts.day}日`;
+  const month = String(parts.month).padStart(2, "0");
+  const day = String(parts.day).padStart(2, "0");
+  return `${month}-${day} ${parts.hour}:${parts.minute}`;
 }
 
 export interface DaySection<T> {
